@@ -26,6 +26,13 @@ type NIC struct {
 	// /usr/local/libexec/qemu-bridge-helper — a path that rarely exists on
 	// hosts, so callers should set this whenever a helper is detected.
 	BridgeHelper string
+	// IPv6 keeps slirp's IPv6 stack on in user mode. When false the netdev
+	// gets ipv6=off: slirp then drops guest IPv6 and sends no router
+	// advertisements, so the guest configures no IPv6 address. slirp forwards
+	// guest UDP with a sendto() on QEMU's main loop; on a host with no IPv6
+	// route that call can block (seen on macOS behind a network extension) and
+	// freeze the whole VM. Ignored in bridge mode.
+	IPv6 bool
 }
 
 var _ Builder = &NIC{}
@@ -71,6 +78,9 @@ func (n *NIC) Args() []string {
 		// and waste time trying to network-boot before finding the disk.
 		// (-nic shorthand does not support rombar.)
 		netdevParts := []string{"user,id=net0"}
+		if !n.IPv6 {
+			netdevParts = append(netdevParts, "ipv6=off")
+		}
 		for _, fwd := range n.HostFwds {
 			netdevParts = append(netdevParts, "hostfwd="+fwd)
 		}

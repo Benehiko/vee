@@ -125,3 +125,20 @@ func TestMemfdBackendArgs(t *testing.T) {
 		t.Errorf("expected -numa, got %q", args[2])
 	}
 }
+
+func TestNICArgsUserIPv6(t *testing.T) {
+	nic := qemu.NewNIC(qemu.NICUser, "", "52:54:00:00:00:03")
+	if args := nic.Args(); !strings.Contains(args[1], ",ipv6=off") {
+		t.Errorf("default user netdev should carry ipv6=off: %q", args[1])
+	}
+
+	nic.IPv6 = true
+	if args := nic.Args(); strings.Contains(args[1], "ipv6=") {
+		t.Errorf("IPv6=true should leave slirp's default: %q", args[1])
+	}
+
+	bridge := qemu.NewNIC(qemu.NICBridge, "br0", "52:54:00:00:00:04")
+	if args := bridge.Args(); strings.Contains(args[1], "ipv6=") {
+		t.Errorf("bridge NIC must not get ipv6=: %q", args[1])
+	}
+}

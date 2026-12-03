@@ -1647,6 +1647,17 @@ func effectiveBridge(cfg *VMConfig) bool {
 	return cfg.NIC.Mode == "bridge" && platform.SupportsBridgeNetworking()
 }
 
+// userNetIPv6 decides whether a user-mode NIC keeps slirp's IPv6 stack. An
+// explicit nic.ipv6 setting wins; otherwise IPv6 stays on only when the host
+// has a global IPv6 address. Without one, guest IPv6 reaches nothing and
+// slirp's forwarding of it can block QEMU's main loop and freeze the VM.
+func userNetIPv6(configured *bool, hostHasGlobalIPv6 func() bool) bool {
+	if configured != nil {
+		return *configured
+	}
+	return hostHasGlobalIPv6()
+}
+
 func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMachine, []int, error) {
 	// Create() refuses the pairing, but a hand-edited vm.yaml reaches here
 	// directly — refuse rather than booting from disk with the fields
@@ -1804,6 +1815,14 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 		nicHostFwds = append(nicHostFwds, fmt.Sprintf("tcp:127.0.0.1:%d-:22", port))
 	}
 	nic := qemu.NewNIC(qemu.NICMode(nicMode), cfg.NIC.Bridge, cfg.NIC.MAC, nicHostFwds...)
+	if nicMode != "bridge" {
+		nic.IPv6 = userNetIPv6(cfg.NIC.IPv6, platform.HostHasGlobalIPv6)
+		if !nic.IPv6 {
+			m.provider.Logger().Debug("user-mode NAT: guest IPv6 off",
+				zap.String("vm", cfg.Name),
+				zap.Bool("configured", cfg.NIC.IPv6 != nil))
+		}
+	}
 	if nicMode == "bridge" {
 		helperPath := m.provider.Config().BridgeHelperPath
 		if helperPath != "" {
