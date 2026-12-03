@@ -66,6 +66,9 @@ type NICConfig struct {
 	Model    string   `yaml:"model"             json:"model"`
 	MAC      string   `yaml:"mac"               json:"mac"`
 	HostFwds []string `yaml:"host_fwds,omitempty" json:"host_fwds,omitempty"`
+	// IPv6 controls guest IPv6 in user mode. Unset means automatic: on only
+	// when the host has a global IPv6 address. See docs/networking.md.
+	IPv6 *bool `yaml:"ipv6,omitempty" json:"ipv6,omitempty"`
 }
 
 type GPUMode string
