@@ -56,13 +56,48 @@ func (m *Manager) retryStartWithoutGL(ctx context.Context, cfg *VMConfig, recove
 // banner StartDetached writes, so an old crash never triggers a downgrade of
 // a later, healthy boot.
 func glCrashInQEMULog(logPath string) bool {
+	return strings.Contains(latestBootSection(logPath), glCrashMarker)
+}
+
+// latestBootSection returns the part of qemu.log written by the most recent
+// boot, or "" when the log cannot be read. Sections are delimited by the
+// "=== boot on ===" banner StartDetached writes.
+func latestBootSection(logPath string) string {
 	data, err := os.ReadFile(logPath) //nolint:gosec // logPath is the VM's own qemu.log under vee's storage dir.
 	if err != nil {
-		return false
+		return ""
 	}
 	s := string(data)
 	if i := strings.LastIndex(s, "=== boot on "); i >= 0 {
 		s = s[i:]
 	}
-	return strings.Contains(s, glCrashMarker)
+	return s
+}
+
+// virglInitFailMarker is the error QEMU prints when virglrenderer fails to
+// initialize on the guest's first GPU command, e.g.
+// "virgl could not be initialized: -1". QEMU keeps running but drops every
+// later GPU command, so the guest firmware waits on the adapter forever and
+// no readiness probe can succeed.
+const virglInitFailMarker = "virgl could not be initialized"
+
+// venusInitFailMarker is the virglrenderer error that precedes
+// virglInitFailMarker when the Venus renderer is the part that failed.
+const venusInitFailMarker = "failed to initialize venus renderer"
+
+// virglInitFailure returns an error when the latest boot section of the VM's
+// qemu.log shows virglrenderer failed to initialize, and nil otherwise. The
+// readiness probe uses it to fail at once instead of polling a guest that
+// can never come up.
+func virglInitFailure(name, logPath string) error {
+	s := latestBootSection(logPath)
+	if !strings.Contains(s, virglInitFailMarker) {
+		return nil
+	}
+	cause, fix := "virglrenderer failed to initialize", ""
+	if strings.Contains(s, venusInitFailMarker) {
+		cause = "virglrenderer could not start its Venus (Vulkan) renderer"
+		fix = ", then turn Venus off with: vee config " + name + " --gpu-venus=false"
+	}
+	return fmt.Errorf("VM %q cannot boot: %s, so QEMU drops all GPU commands and the guest hangs at firmware (details: %s). Stop it with: vee stop %s%s", name, cause, logPath, name, fix)
 }
