@@ -179,15 +179,22 @@ toolchain fix-up notes still apply.
   (llvmpipe)** — the VM is fully usable but the desktop is not GPU-accelerated. A
   guest that reports an `llvmpipe` (not `virgl`) renderer is on this path.
 
-- **Venus/Vulkan is doubly experimental here** — it needs both a working virgl
-  bundle *and* MoltenVK, and desktop Vulkan compositing is unreliable; prefer
-  virgl OpenGL.
+- **Venus/Vulkan does not work with the bundled QEMU.** The bundled
+  virglrenderer runs Venus in a separate render-server process that it reaches
+  over an `AF_UNIX` `SOCK_SEQPACKET` socket pair. macOS does not support that
+  socket type, so virglrenderer fails to start, QEMU drops every GPU command,
+  and the guest hangs at the firmware screen. vee therefore refuses
+  `--gpu-venus` on macOS hosts at create time and refuses to start an existing
+  VM that has `venus: true`. Turn it off with
+  `vee config <vm> --gpu-venus=false`; virgl OpenGL keeps working. A VM with
+  its own `qemu_binary` skips the check, for a QEMU whose virglrenderer runs
+  Venus in-process.
 
 ## GPU acceleration: what works per guest
 
 | Guest | Path | Status |
 |-------|------|--------|
-| **Linux (arm64)** | `gpu.mode: virtio` → `virtio-gpu-gl-pci` + `-display cocoa,gl=es` | ✅ OpenGL (virgl) stable; Vulkan (Venus) experimental |
+| **Linux (arm64)** | `gpu.mode: virtio` → `virtio-gpu-gl-pci` + `-display cocoa,gl=es` | ✅ OpenGL (virgl) stable; Vulkan (Venus) unsupported with the bundled QEMU |
 | **macOS** | `vz` backend (Virtualization.framework) — see below | ✅ Metal-accelerated by the framework; QEMU's `apple-gfx`/`vmapple` path is unusable ([#50](https://github.com/Benehiko/vee/issues/50)) |
 | **Windows (arm64)** | 2D only (`ramfb`) + RDP | ❌ No virtio-gpu 3D driver exists for Windows; VFIO unavailable on macOS |
 

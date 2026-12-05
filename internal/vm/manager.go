@@ -797,6 +797,7 @@ func (m *Manager) WaitReadyWithPhases(ctx context.Context, name string, timeout 
 		deadline := time.Now().Add(timeout)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		qemuLogPath := filepath.Join(m.vmDir(name), "qemu.log")
 
 		// Tiered probe: for guests vee's key can log into, ready means an
 		// authenticated SSH exec round-trip succeeds — a bare port-accept can
@@ -871,6 +872,10 @@ func (m *Manager) WaitReadyWithPhases(ctx context.Context, name string, timeout 
 						return
 					}
 					errCh <- fmt.Errorf("VM %q process (PID %d) exited — check: vee logs %s", name, state.PID, name)
+					return
+				}
+				if gpuErr := virglInitFailure(name, qemuLogPath); gpuErr != nil {
+					errCh <- gpuErr
 					return
 				}
 				if t.After(deadline) {
@@ -2066,6 +2071,13 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 			// The fixed EDID mode matches the 2D fallback branch above, so the
 			// guest desktop comes up at the same resolution either way instead
 			// of virtio-gpu's 1024x768 default.
+			//
+			// Refuse Venus where the bundled virglrenderer cannot run it,
+			// rather than launch a guest that hangs at firmware. This also
+			// catches configs that predate the create-time check.
+			if err := ValidateVenusHost(platform.HostOS(), cfg); err != nil {
+				return nil, nil, fmt.Errorf("VM %q: %w. Turn Venus off with: vee config %s --gpu-venus=false (virgl OpenGL keeps working)", cfg.Name, err, cfg.Name)
+			}
 			dev := qemu.VirtioGPUDevice(arch, true, cfg.GPU.Venus, cfg.GPU.HostMem) + ",edid=on,xres=1920,yres=1080"
 			opts = append(opts, qemu.WithDevice(dev))
 			opts = append(opts, qemu.WithDisplay(qemu.DisplayArgFor(platform.HostOS(), true, qemu.GLBackend(cfg.GPU.GLBackend), qemu.PointerDevice(cfg.GPU.Pointer))))

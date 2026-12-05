@@ -75,7 +75,9 @@ reaches the host GPU instead of falling back to software. It is experimental:
 it needs a QEMU and virglrenderer built with Venus, a host Vulkan driver, and a
 guest carrying Mesa's `vulkan-virtio` ICD — which `gaming-arch` installs for
 non-passthrough VMs. Desktop Vulkan compositing is still unreliable; prefer
-plain virgl OpenGL for the desktop session.
+plain virgl OpenGL for the desktop session. Venus works on Linux hosts only:
+vee rejects it on macOS, where the bundled virglrenderer cannot start its Venus
+renderer.
 
 `--gpu-hostmem` sizes the host memory window Venus uses for blob resources, the
 shared buffers that carry Vulkan allocations between host and guest. It

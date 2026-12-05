@@ -849,6 +849,10 @@ func validateHelios(cfg *vm.VMConfig, opts Opts) error {
 	return nil
 }
 
+// hostOS reports the host operating system. Tests replace it to exercise
+// host-specific validation from any host.
+var hostOS = platform.HostOS
+
 // validateGPUAccel rejects virtio-GPU acceleration settings that would be
 // silently ignored. gl_backend, venus and host_mem are only read on the
 // GPUVirtio path (the GL branch of the machine builder), so setting them on a
@@ -889,6 +893,9 @@ func validateGPUAccel(cfg *vm.VMConfig, opts Opts) error {
 	}
 	if opts.HostMem != "" && !cfg.GPU.Venus {
 		return fmt.Errorf("--gpu-hostmem sizes the Venus blob-resource window and is ignored without it — add --gpu-venus or drop --gpu-hostmem")
+	}
+	if err := vm.ValidateVenusHost(hostOS(), cfg); err != nil {
+		return fmt.Errorf("--gpu-venus: %w. Drop --gpu-venus (virgl OpenGL keeps working) or pass --qemu-binary with a QEMU whose virglrenderer runs Venus in-process", err)
 	}
 	switch qemu.GLBackend(cfg.GPU.GLBackend) {
 	case "", qemu.GLBackendOn, qemu.GLBackendES, qemu.GLBackendCore:

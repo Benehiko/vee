@@ -43,7 +43,7 @@ Linux guests can run their own VMs (Docker Desktop for Linux, KubeVirt, `qemu -a
 
 ## Accelerated graphics — current limitation
 
-The virgl-accelerated `vee-qemu` bundle for macOS is **not currently buildable**: QEMU 10.0.2 and the only macOS-patched virglrenderer (a 2021-era fork around QEMU 6.2) do not compile together. Venus/Vulkan is experimental. QEMU's own macOS-guest path (`apple-gfx` + `vmapple`) is unusable upstream — macOS guests run on the [`vz` backend](../macos-guests/) instead.
+The virgl-accelerated `vee-qemu` bundle for macOS is **not currently buildable**: QEMU 10.0.2 and the only macOS-patched virglrenderer (a 2021-era fork around QEMU 6.2) do not compile together. Venus/Vulkan does not work with the bundled QEMU, so vee rejects `--gpu-venus` on macOS hosts. QEMU's own macOS-guest path (`apple-gfx` + `vmapple`) is unusable upstream — macOS guests run on the [`vz` backend](../macos-guests/) instead.
 
 The QEMU binary vee uses is code-signed with the `com.apple.security.hypervisor` entitlement (vee applies an ad-hoc signature automatically).
 

@@ -135,7 +135,13 @@ Only for `backend: vz` guests (see [macOS guests](../../getting-started/macos-gu
 `gl_backend`, `venus` and `host_mem` are only read when `mode: virtio`, and
 `host_mem` only alongside `venus: true`. Setting them anywhere else is rejected
 at create time rather than silently ignored. All three are also available on
-`vee create` as `--gpu-gl-backend`, `--gpu-venus` and `--gpu-hostmem`.
+`vee create` as `--gpu-gl-backend`, `--gpu-venus` and `--gpu-hostmem`. Use
+`vee config <vm> --gpu-venus=true|false` to change `venus` on an existing VM;
+turning it off also clears `host_mem`.
+
+Venus does not work on macOS hosts with the bundled QEMU, whose virglrenderer
+needs a socket type macOS lacks. vee rejects `venus: true` there at create and
+at start unless the VM sets its own `qemu_binary`.
 
 On a macOS host, `mode: virtio` emits `virtio-gpu-gl-pci` with `-display cocoa,gl=es`;
 `mode: passthrough` is rejected (VFIO is Linux-only). See [docs/macos.md](../../../docs/macos.md).

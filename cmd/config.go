@@ -17,6 +17,7 @@ var (
 	configCPUs       int
 	configNICMode    string
 	configNICBridge  string
+	configGPUVenus   bool
 )
 
 var configCmd = &cobra.Command{
@@ -30,9 +31,9 @@ If omitted, the VM list opens and you can navigate to the VM you want to edit.
 
 With --ssh-port the change is made directly (no TUI): the port is saved to the
 VM's config and, if the VM is running on user-mode NAT, forwarded live via QMP
-so no restart is needed. --pointer, --cpu-pinning, --memory, --cpus, and
---nic-mode likewise skip the TUI and save directly, taking effect on the VM's
-next start.`,
+so no restart is needed. --pointer, --gpu-venus, --cpu-pinning, --memory,
+--cpus, and --nic-mode likewise skip the TUI and save directly, taking effect
+on the VM's next start.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := ""
@@ -64,6 +65,21 @@ next start.`,
 				return err
 			}
 			fmt.Printf("pointer set to %s; takes effect the next time %s starts\n", configPointer, name)
+			return nil
+		}
+		if cmd.Flags().Changed("gpu-venus") {
+			if name == "" {
+				return fmt.Errorf("--gpu-venus requires a VM name")
+			}
+			mgr := vm.NewManager(prov)
+			if err := mgr.SetVenus(name, configGPUVenus); err != nil {
+				return err
+			}
+			state := "off"
+			if configGPUVenus {
+				state = "on"
+			}
+			fmt.Printf("venus turned %s; takes effect the next time %s starts\n", state, name)
 			return nil
 		}
 		if cmd.Flags().Changed("cpu-pinning") {
@@ -124,6 +140,7 @@ next start.`,
 
 func init() {
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
+	configCmd.Flags().BoolVar(&configGPUVenus, "gpu-venus", false, "Turn Vulkan-over-virtio (Venus) on or off for a virtio-GPU VM, e.g. --gpu-venus=false; turning it off also clears host_mem; applies on the next start")
 	configCmd.Flags().IntVar(&configSSHPort, "ssh-port", 0, "Set the host port forwarded to VM port 22 (applied live to a running user-mode NAT VM)")
 	configCmd.Flags().StringVar(&configCPUPinning, "cpu-pinning", "", "Comma-separated host CPU indices to pin the VM's vCPU threads to, e.g. 2,3,4,5,6,7,8,9 (empty clears pinning); applies on the next start")
 	configCmd.Flags().StringVar(&configMemory, "memory", "", "Set the VM's memory size, e.g. 10G; applies on the next start")

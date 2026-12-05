@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -389,7 +390,17 @@ func TestApplyOverridesHostMemRequiresVenus(t *testing.T) {
 	}
 }
 
+// withHostOS pins the host OS seen by GPU validation for one test, so
+// host-specific rules behave the same on every CI runner.
+func withHostOS(t *testing.T, goos string) {
+	t.Helper()
+	prev := hostOS
+	hostOS = func() string { return goos }
+	t.Cleanup(func() { hostOS = prev })
+}
+
 func TestApplyOverridesGPUAccelApplied(t *testing.T) {
+	withHostOS(t, "linux")
 	venus := true
 	cfg := &vm.VMConfig{Name: "t1"}
 	mustApplyOverrides(t, cfg, Opts{
@@ -408,12 +419,33 @@ func TestApplyOverridesGPUAccelApplied(t *testing.T) {
 // An unset host_mem is valid: the device builder fills in its own default, so
 // --gpu-venus alone is a complete, working invocation.
 func TestApplyOverridesVenusWithoutHostMemIsValid(t *testing.T) {
+	withHostOS(t, "linux")
 	venus := true
 	cfg := &vm.VMConfig{Name: "t1"}
 	mustApplyOverrides(t, cfg, Opts{Name: "t1", GPUMode: "virtio", Venus: &venus}, nil)
 
 	if !cfg.GPU.Venus || cfg.GPU.HostMem != "" {
 		t.Errorf("GPU config: got %+v, want venus enabled with an empty host_mem", cfg.GPU)
+	}
+}
+
+// The bundled virglrenderer cannot start Venus on macOS, so create must refuse
+// it there instead of producing a guest that hangs at firmware. A custom
+// qemu_binary may carry a virglrenderer that can, so it passes.
+func TestApplyOverridesVenusOnMacOS(t *testing.T) {
+	withHostOS(t, "darwin")
+	venus := true
+
+	err := applyOverrides(context.Background(), &vm.VMConfig{Name: "t1"},
+		Opts{Name: "t1", GPUMode: "virtio", Venus: &venus}, nil)
+	if !errors.Is(err, vm.ErrVenusUnsupportedHost) || !strings.Contains(err.Error(), "--gpu-venus") {
+		t.Fatalf("applyOverrides on macOS: got %v, want ErrVenusUnsupportedHost naming --gpu-venus", err)
+	}
+
+	cfg := &vm.VMConfig{Name: "t1"}
+	mustApplyOverrides(t, cfg, Opts{Name: "t1", GPUMode: "virtio", Venus: &venus, QemuBinary: "/opt/qemu/bin/qemu-system-aarch64"}, nil)
+	if !cfg.GPU.Venus {
+		t.Errorf("GPU config with custom QEMU: got %+v, want venus enabled", cfg.GPU)
 	}
 }
 
