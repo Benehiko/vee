@@ -61,6 +61,26 @@ func TestMachineAcceleratorOverride(t *testing.T) {
 	}
 }
 
+func TestMachineAccelOption(t *testing.T) {
+	p := newTestProvider(t)
+	m, err := qemu.NewEmptyMachine(p)
+	if err != nil {
+		t.Fatalf("NewEmptyMachine: %v", err)
+	}
+	disk := qemu.NewDisk(p, m, qemu.WithCustomPath("/data/disk.qcow2"))
+	built, err := m.BuildMachine(
+		qemu.AddDisk(disk),
+		qemu.WithAccelerator(qemu.AccelHVF),
+		qemu.WithAccelOption("ipa-granule=4k"),
+	)
+	if err != nil {
+		t.Fatalf("BuildMachine: %v", err)
+	}
+	if got, want := argValue(built.Args(), "-accel"), "hvf,ipa-granule=4k"; got != want {
+		t.Errorf("-accel with option: got %q, want %q", got, want)
+	}
+}
+
 func TestMachineAArch64VirtGIC(t *testing.T) {
 	p := newTestProvider(t)
 	m, err := qemu.NewEmptyMachine(p)

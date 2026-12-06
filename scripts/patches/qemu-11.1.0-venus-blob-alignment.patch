@@ -1,0 +1,333 @@
+Venus on macOS hosts: map host-visible blobs whose offset or size is not
+aligned to the host's 16K pages.
+
+Combined from Lucas Amaral's qemu-devel series, rebased onto QEMU 11.1.0
+(two include/class-init hunks in accel/hvf/hvf-all.c resolved by hand):
+
+  [PATCH v4 1/3] virtio-gpu: validate host page alignment for MAP_FIXED blobs
+  [PATCH v4 2/3] accel/hvf: introduce map granule abstraction and IPA property
+  [PATCH v4 3/3] target/arm/hvf: configure IPA granule on macOS 26
+    https://patchew.org/QEMU/20260317174845.31768-1-lucaaamaral@gmail.com/
+  [PATCH v5 4/4] virtio-gpu: advertise VIRTIO_GPU_F_BLOB_ALIGNMENT
+    https://patchew.org/QEMU/20260317182049.33848-1-lucaaamaral@gmail.com/
+  (v5 2/4, the header definitions, is already in QEMU 11.1.0.)
+
+Guests with 4K pages place blobs at 4K offsets. With -accel
+hvf,ipa-granule=4k (macOS 26 and later), QEMU maps them through a
+subregion instead of a MAP_FIXED mmap, which macOS refuses at addresses
+that are not 16K-aligned.
+
+diff --git a/accel/hvf/hvf-all.c b/accel/hvf/hvf-all.c
+index 8bd9154a5..981bf20e4 100644
+--- a/accel/hvf/hvf-all.c
++++ b/accel/hvf/hvf-all.c
+@@ -10,6 +10,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "qemu/error-report.h"
++#include "qemu/units.h"
+ #include "qapi/error.h"
+ #include "qapi/qapi-visit-common.h"
+ #include "accel/accel-ops.h"
+@@ -32,6 +33,21 @@ void hvf_nested_virt_enable(bool nested_virt)
+     hvf_nested_virt = nested_virt;
+ }
+ 
++static uint64_t hvf_map_granule;
++
++void hvf_set_map_granule(uint64_t size)
++{
++    hvf_map_granule = size;
++}
++
++uint64_t hvf_get_map_granule(void)
++{
++    if (!hvf_map_granule) {
++        return qemu_real_host_page_size();
++    }
++    return hvf_map_granule;
++}
++
+ const char *hvf_return_string(hv_return_t ret)
+ {
+     switch (ret) {
+@@ -63,7 +79,7 @@ void assert_hvf_ok_impl(hv_return_t ret, const char *file, unsigned int line,
+ static void do_hv_vm_protect(hwaddr start, size_t size,
+                              hv_memory_flags_t flags)
+ {
+-    intptr_t page_mask = qemu_real_host_page_mask();
++    intptr_t page_mask = -(intptr_t)hvf_get_map_granule();
+     hv_return_t ret;
+ 
+     trace_hvf_vm_protect(start, size, flags,
+@@ -93,7 +109,7 @@ static void hvf_set_phys_mem(MemoryRegionSection *section, bool add)
+     MemoryRegion *area = section->mr;
+     bool writable = !area->readonly && !area->rom_device;
+     hv_memory_flags_t flags;
+-    uint64_t page_size = qemu_real_host_page_size();
++    uint64_t page_size = hvf_get_map_granule();
+     uint64_t gpa = section->offset_within_address_space;
+     uint64_t size = int128_get64(section->size);
+     hv_return_t ret;
+@@ -114,7 +130,7 @@ static void hvf_set_phys_mem(MemoryRegionSection *section, bool add)
+     if (!QEMU_IS_ALIGNED(size, page_size) ||
+         !QEMU_IS_ALIGNED(gpa, page_size)) {
+         /* Not page aligned, so we can not map as RAM */
+-        add = false;
++        return;
+     }
+ 
+     if (!add) {
+@@ -196,6 +212,11 @@ static int hvf_accel_init(AccelState *as, MachineState *ms)
+     int pa_range = 36;
+     MachineClass *mc = MACHINE_GET_CLASS(ms);
+ 
++    /* Resolve ipa-granule=auto → host page size */
++    if (!s->ipa_granule) {
++        s->ipa_granule = qemu_real_host_page_size();
++    }
++    hvf_set_map_granule(s->ipa_granule);
+ 
+     if (mc->get_physical_address_range) {
+         pa_range = mc->get_physical_address_range(ms,
+@@ -282,6 +303,8 @@ static void hvf_accel_class_init(ObjectClass *oc, const void *data)
+         NULL, NULL);
+     object_class_property_set_description(oc, "kernel-irqchip",
+         "Configure HVF irqchip");
++
++    hvf_arch_accel_class_init(oc);
+ }
+ 
+ static const TypeInfo hvf_accel_type = {
+diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+index 39f70fbbb..f3a567674 100644
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -185,25 +185,34 @@ virtio_gpu_virgl_map_resource_blob(VirtIOGPU *g,
+         return -EBUSY;
+     }
+ 
+-    ret = virgl_renderer_resource_map_fixed(res->base.resource_id,
+-                                            gl->hostmem_mmap + offset);
+-    switch (ret) {
+-    case 0:
+-        res->map_fixed = gl->hostmem_mmap + offset;
+-        return 0;
+-
+-    case -EOPNOTSUPP:
+-        /*
+-         * MAP_FIXED is unsupported by this resource.
+-         * Mapping falls back to a blob subregion method in that case.
+-         */
+-        break;
++    /*
++     * MAP_FIXED requires host-page-aligned offset and size.  Hosts with
++     * page sizes larger than the guest's (e.g. 16KB on ARM64) may receive
++     * non-aligned blob offsets.  Fall through to the subregion method when
++     * alignment requirements are not met.
++     */
++    if (QEMU_IS_ALIGNED(offset, qemu_real_host_page_size()) &&
++        QEMU_IS_ALIGNED(res->base.blob_size, qemu_real_host_page_size())) {
++        ret = virgl_renderer_resource_map_fixed(res->base.resource_id,
++                                                gl->hostmem_mmap + offset);
++        switch (ret) {
++        case 0:
++            res->map_fixed = gl->hostmem_mmap + offset;
++            return 0;
++
++        case -EOPNOTSUPP:
++            /*
++             * MAP_FIXED is unsupported by this resource.
++             * Mapping falls back to a blob subregion method in that case.
++             */
++            break;
+ 
+-    default:
+-        qemu_log_mask(LOG_GUEST_ERROR,
+-                      "%s: failed to map(fixed) virgl resource: %s\n",
+-                      __func__, strerror(-ret));
+-        return ret;
++        default:
++            qemu_log_mask(LOG_GUEST_ERROR,
++                          "%s: failed to map(fixed) virgl resource: %s\n",
++                          __func__, strerror(-ret));
++            return ret;
++        }
+     }
+ #endif
+ 
+diff --git a/hw/display/virtio-gpu.c b/hw/display/virtio-gpu.c
+index fbb6fec7a..bfad3c88b 100644
+--- a/hw/display/virtio-gpu.c
++++ b/hw/display/virtio-gpu.c
+@@ -1647,6 +1647,14 @@ void virtio_gpu_device_realize(DeviceState *qdev, Error **errp)
+ #endif
+     }
+ 
++    /*
++     * TODO: guest-side F_BLOB_ALIGNMENT support pending upstream Linux merge
++     * (Sergio Lopez's patches, Nov 2025). Until merged, the guest won't
++     * negotiate this feature. The host advertises it per OASIS virtio spec.
++     */
++    g->parent_obj.virtio_config.blob_alignment =
++        cpu_to_le32(qemu_real_host_page_size());
++
+     if (!virtio_gpu_base_device_realize(qdev,
+                                         virtio_gpu_handle_ctrl_cb,
+                                         virtio_gpu_handle_cursor_cb,
+diff --git a/include/system/hvf.h b/include/system/hvf.h
+index a961df8b9..5bf2ae7c0 100644
+--- a/include/system/hvf.h
++++ b/include/system/hvf.h
+@@ -44,4 +44,19 @@ typedef struct HVFState HVFState;
+ DECLARE_INSTANCE_CHECKER(HVFState, HVF_STATE,
+                          TYPE_HVF_ACCEL)
+ 
++#ifdef CONFIG_HVF_IS_POSSIBLE
++/*
++ * Minimum alignment for hv_vm_map().  Returns the configured IPA granule
++ * or host page size if not set.
++ */
++void hvf_set_map_granule(uint64_t size);
++uint64_t hvf_get_map_granule(void);
++#else
++static inline void hvf_set_map_granule(uint64_t size) {}
++static inline uint64_t hvf_get_map_granule(void)
++{
++    return qemu_real_host_page_size();
++}
++#endif
++
+ #endif
+diff --git a/include/system/hvf_int.h b/include/system/hvf_int.h
+index a01691ce1..80e4111e7 100644
+--- a/include/system/hvf_int.h
++++ b/include/system/hvf_int.h
+@@ -39,6 +39,7 @@ struct HVFState {
+ 
+     hvf_vcpu_caps *hvf_caps;
+     uint64_t vtimer_offset;
++    uint32_t ipa_granule;
+     QTAILQ_HEAD(, hvf_sw_breakpoint) hvf_sw_breakpoints;
+ };
+ extern HVFState *hvf_state;
+@@ -59,6 +60,7 @@ void assert_hvf_ok_impl(hv_return_t ret, const char *file, unsigned int line,
+ const char *hvf_return_string(hv_return_t ret);
+ int hvf_arch_init(void);
+ hv_return_t hvf_arch_vm_create(MachineState *ms, uint32_t pa_range);
++void hvf_arch_accel_class_init(ObjectClass *oc);
+ uint32_t hvf_arch_get_default_ipa_bit_size(void);
+ uint32_t hvf_arch_get_max_ipa_bit_size(void);
+ void hvf_kick_vcpu_thread(CPUState *cpu);
+diff --git a/target/arm/hvf/hvf.c b/target/arm/hvf/hvf.c
+index da3ec521f..fbfd042ef 100644
+--- a/target/arm/hvf/hvf.c
++++ b/target/arm/hvf/hvf.c
+@@ -12,6 +12,8 @@
+ #include "qemu/osdep.h"
+ #include "qemu/error-report.h"
+ #include "qemu/log.h"
++#include "qemu/units.h"
++#include "qapi/error.h"
+ 
+ #include "system/runstate.h"
+ #include "system/hvf.h"
+@@ -1320,6 +1322,44 @@ static bool hvf_arm_el2_supported(void)
+ }
+ 
+ 
++static char *hvf_get_ipa_granule(Object *obj, Error **errp)
++{
++    HVFState *s = HVF_STATE(obj);
++
++    if (s->ipa_granule == 4 * KiB) {
++        return g_strdup("4k");
++    }
++    if (s->ipa_granule == 16 * KiB) {
++        return g_strdup("16k");
++    }
++    return g_strdup("auto");
++}
++
++static void hvf_set_ipa_granule(Object *obj, const char *value, Error **errp)
++{
++    HVFState *s = HVF_STATE(obj);
++
++    if (!strcmp(value, "auto")) {
++        s->ipa_granule = 0;
++    } else if (!strcmp(value, "4k")) {
++        s->ipa_granule = 4 * KiB;
++    } else if (!strcmp(value, "16k")) {
++        s->ipa_granule = 16 * KiB;
++    } else {
++        error_setg(errp, "invalid ipa-granule: '%s' (use auto, 4k, 16k)",
++                   value);
++    }
++}
++
++void hvf_arch_accel_class_init(ObjectClass *oc)
++{
++    object_class_property_add_str(oc, "ipa-granule",
++                                  hvf_get_ipa_granule,
++                                  hvf_set_ipa_granule);
++    object_class_property_set_description(oc, "ipa-granule",
++        "IPA granule for HVF stage-2 translation (auto, 4k, 16k)");
++}
++
+ hv_return_t hvf_arch_vm_create(MachineState *ms, uint32_t pa_range)
+ {
+     hv_return_t ret;
+@@ -1345,6 +1385,38 @@ hv_return_t hvf_arch_vm_create(MachineState *ms, uint32_t pa_range)
+         }
+     }
+ 
++    /*
++     * Configure IPA granule from the ipa-granule property.
++     * hvf_get_map_granule() was set by hvf_accel_init() before this call.
++     */
++    {
++        uint64_t granule = hvf_get_map_granule();
++        bool granule_set = false;
++
++#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && \
++    (__MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_26_0)
++        if (__builtin_available(macOS 26, *)) {
++            hv_ipa_granule_t hv_gran = (granule <= 4 * KiB)
++                ? HV_IPA_GRANULE_4KB : HV_IPA_GRANULE_16KB;
++            ret = hv_vm_config_set_ipa_granule(config, hv_gran);
++            if (ret != HV_SUCCESS) {
++                error_report("HVF: failed to set IPA granule: %s",
++                             hvf_return_string(ret));
++                goto cleanup;
++            }
++            granule_set = true;
++        }
++#endif
++
++        if (!granule_set && granule < qemu_real_host_page_size()) {
++            warn_report("HVF: ipa-granule=%zuKB requested but macOS < 26; "
++                        "falling back to host page size (%zuKB)",
++                        (size_t)(granule / KiB),
++                        (size_t)(qemu_real_host_page_size() / KiB));
++            hvf_set_map_granule(qemu_real_host_page_size());
++        }
++    }
++
+     ret = hv_vm_create(config);
+     if (hvf_irqchip_in_kernel()) {
+         if (__builtin_available(macOS 15.0, *)) {
+diff --git a/target/i386/hvf/hvf.c b/target/i386/hvf/hvf.c
+index 150598418..e7607317f 100644
+--- a/target/i386/hvf/hvf.c
++++ b/target/i386/hvf/hvf.c
+@@ -228,6 +228,10 @@ int hvf_arch_init(void)
+     return 0;
+ }
+ 
++void hvf_arch_accel_class_init(ObjectClass *oc)
++{
++}
++
+ /* 48-bit on all Intel Macs. Function currently unused. */
+ uint32_t hvf_arch_get_default_ipa_bit_size(void)
+ {

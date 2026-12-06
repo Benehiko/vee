@@ -241,6 +241,21 @@ else
   echo "warning: no cocoa-GL patch for QEMU ${QEMU_VERSION}; the cocoa display will be 2D-only" >&2
 fi
 
+# Venus maps host-visible blobs into the guest. 4K-page guests place them at
+# 4K offsets, which macOS refuses for MAP_FIXED mmaps (16K pages) and which
+# HVF cannot map at its default 16K granule. This patch (Lucas Amaral's
+# qemu-devel series, rebased) falls back to a subregion for unaligned blobs,
+# adds -accel hvf,ipa-granule=4k for macOS 26+, and advertises
+# VIRTIO_GPU_F_BLOB_ALIGNMENT to guests that support it (Linux 7.2+).
+VENUS_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-venus-blob-alignment.patch"
+if [[ -f "$VENUS_PATCH" ]]; then
+  echo "==> Applying $(basename "$VENUS_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$VENUS_PATCH"
+  mkdir -p "$OUT"
+  cp "$VENUS_PATCH" "$OUT/"
+  VENUS_PATCHED=1
+fi
+
 # ui/egl-helpers.c passes an EGLNativeDisplayType straight to
 # eglGetPlatformDisplayEXT, whose prototype takes void*. Mesa's eglplatform.h
 # defines the native type as a pointer, so upstream never notices; ANGLE's
@@ -403,7 +418,7 @@ echo "==> Writing GPLv2 compliance files (COPYING + SOURCE.txt)"
 # carries exactly one source modification (the egl-helpers.c cast above) —
 # recorded in QEMU_PATCHES so SOURCE.txt discloses it, and published as a
 # patch-file asset (see PATCH_FILE above) on the release page.
-QEMU_PATCHES="one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
+QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
 RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
   bash "$SCRIPT_DIR/qemu-bundle-license.sh" "$BUNDLE" "$WORK/qemu-${QEMU_VERSION}" "$QEMU_VERSION" \
     --target-list=aarch64-softmmu --enable-cocoa --enable-opengl --enable-virglrenderer \

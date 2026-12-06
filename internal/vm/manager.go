@@ -2086,6 +2086,13 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 					zap.String("vm", cfg.Name),
 					zap.String("device", dev))
 			}
+			if cfg.GPU.Venus && platform.IsMacOS() {
+				// Venus maps host-visible blobs into the guest at offsets the
+				// guest picks with its own (4K) page size. HVF maps at the
+				// host's 16K granule by default and drops anything finer, so
+				// ask for a 4K IPA granule (macOS 26+, vee-qemu's Venus patch).
+				opts = append(opts, qemu.WithAccelOption("ipa-granule=4k"))
+			}
 			if cfg.GPU.Venus {
 				m.provider.Logger().Warn("Venus (Vulkan-over-virtio) is experimental; desktop Vulkan compositing is unreliable — prefer virgl OpenGL for the desktop",
 					zap.String("vm", cfg.Name))
