@@ -91,34 +91,7 @@ done
 for f in startergo/gn/gn startergo/libepoxy/libepoxy startergo/angle/angle; do
   brew install "$f" 2>/dev/null || true
 done
-# Venus on macOS: virglrenderer runs Venus in a separate render-server process
-# and talks to it over an AF_UNIX socketpair. Upstream asks for SOCK_SEQPACKET,
-# which macOS does not implement (socketpair fails with EPROTONOSUPPORT). The
-# tap's macOS patch already carries the stream-framing code for sockets
-# without packet boundaries, but its __APPLE__ branch still requests
-# SOCK_SEQPACKET, so the framing never runs and Venus cannot start. Flip that
-# branch to SOCK_STREAM in the tap's patch and build virglrenderer from source
-# instead of pouring the bottle. VEE_VENUS_STREAM_SOCKET=0 keeps the bottle.
-VIRGL_TAP_DIR="$(brew --repository)/Library/Taps/startergo/homebrew-virglrenderer"
-VIRGL_INSTALL_ARGS=()
-if [[ "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" && -d "$VIRGL_TAP_DIR/patches" ]]; then
-  echo "==> Patching virglrenderer render-server sockets to SOCK_STREAM on macOS"
-  n=0
-  for pf in "$VIRGL_TAP_DIR"/patches/*.patch; do
-    c=$(perl -0777 -ne '$c = () = /^\+#ifdef __APPLE__\n\+   int type = SOCK_SEQPACKET;/mg; print $c' "$pf")
-    if [[ "$c" -gt 0 ]]; then
-      perl -0777 -pi -e 's/^(\+#ifdef __APPLE__\n\+   int type = )SOCK_SEQPACKET;/${1}SOCK_STREAM;/mg' "$pf"
-      echo "    $(basename "$pf"): $c site(s)"
-      n=$((n + c))
-    fi
-  done
-  if [[ "$n" -eq 0 ]]; then
-    echo "error: no __APPLE__ SOCK_SEQPACKET site found in the virglrenderer tap patches; the tap changed, update this step" >&2
-    exit 1
-  fi
-  VIRGL_INSTALL_ARGS=(--build-from-source)
-fi
-if ! HOMEBREW_NO_AUTO_UPDATE=1 brew install "${VIRGL_INSTALL_ARGS[@]}" startergo/virglrenderer/virglrenderer; then
+if ! brew install startergo/virglrenderer/virglrenderer; then
   # A failed `brew link` (the ANGLE tap bundles vulkan headers that collide
   # with the vulkan-headers formula) still leaves usable kegs behind, and the
   # include/lib paths below come from `brew --prefix`, which resolves unlinked
@@ -147,6 +120,62 @@ for f in angle libangle libepoxy-angle libepoxy virglrenderer; do
   [[ -n "$p" ]] && PKGS="$p/lib/pkgconfig:$PKGS"
 done
 export PKG_CONFIG_PATH="$PKGS"
+
+# Venus on macOS: virglrenderer runs Venus in a separate render-server process
+# and talks to it over an AF_UNIX socketpair. Upstream asks for SOCK_SEQPACKET,
+# which macOS does not implement (socketpair fails with EPROTONOSUPPORT). The
+# tap's macOS patches already carry stream-framing code for sockets without
+# packet boundaries, but their __APPLE__ branch still requests SOCK_SEQPACKET,
+# so the framing never runs and Venus cannot start.
+#
+# Homebrew refuses to build the tap formula from source, so build it the way
+# the formula does: the same upstream release, the formula's patch list in
+# order, the same meson options, against the bottled ANGLE and libepoxy. The
+# only difference is the __APPLE__ branch flipped to SOCK_STREAM. QEMU then
+# links against this build. VEE_VENUS_STREAM_SOCKET=0 keeps the bottle.
+VIRGL_PREFIX=""
+if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
+  echo "==> Building virglrenderer with SOCK_STREAM render-server sockets"
+  brew install meson ninja || true
+  VIRGL_TAP_DIR="$(brew --repository)/Library/Taps/startergo/homebrew-virglrenderer"
+  VIRGL_FORMULA="$VIRGL_TAP_DIR/Formula/virglrenderer.rb"
+  VIRGL_SRC="$WORK/virglrenderer-src"
+  VIRGL_PREFIX="$WORK/virglrenderer-prefix"
+  rm -rf "$VIRGL_SRC" "$VIRGL_PREFIX"
+  mkdir -p "$VIRGL_SRC"
+  upstream_url="$(sed -n 's/.*upstream_url = "\(.*\)"/\1/p' "$VIRGL_FORMULA" | head -n 1)"
+  [[ -n "$upstream_url" ]] || { echo "error: no upstream_url in $VIRGL_FORMULA; the tap changed, update this step" >&2; exit 1; }
+  curl -fsSL "$upstream_url" | tar xz -C "$VIRGL_SRC" --strip-components=1
+  patch_list="$(sed -n '/patches = \[/,/\]/p' "$VIRGL_FORMULA" | grep -o '"[^"]*\.patch"' | tr -d '"')"
+  [[ -n "$patch_list" ]] || { echo "error: no patch list in $VIRGL_FORMULA; the tap changed, update this step" >&2; exit 1; }
+  sites=0
+  for pname in $patch_list; do
+    pf="$WORK/$pname"
+    cp "$VIRGL_TAP_DIR/patches/$pname" "$pf"
+    c=$(perl -0777 -ne '$c = () = /^\+#ifdef __APPLE__\n\+   int type = SOCK_SEQPACKET;/mg; print $c' "$pf")
+    if [[ "$c" -gt 0 ]]; then
+      perl -0777 -pi -e 's/^(\+#ifdef __APPLE__\n\+   int type = )SOCK_SEQPACKET;/${1}SOCK_STREAM;/mg' "$pf"
+      echo "    $pname: $c socket site(s) set to SOCK_STREAM"
+      sites=$((sites + c))
+    fi
+    ( cd "$VIRGL_SRC" && patch -p1 --batch --silent -i "$pf" ) ||
+      { echo "error: $pname did not apply to $(basename "$upstream_url")" >&2; exit 1; }
+  done
+  if [[ "$sites" -eq 0 ]]; then
+    echo "error: no __APPLE__ SOCK_SEQPACKET site in the virglrenderer tap patches; the tap changed, update this step" >&2
+    exit 1
+  fi
+  ANGLE_P="$(brew --prefix startergo/angle/angle)"
+  EPOXY_P="$(brew --prefix startergo/libepoxy/libepoxy)"
+  ( cd "$VIRGL_SRC" &&
+    meson setup build --prefix="$VIRGL_PREFIX" --libdir=lib --buildtype=release \
+      "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" \
+      "--pkg-config-path=$ANGLE_P/lib/pkgconfig:$EPOXY_P/lib/pkgconfig" \
+      "-Ddrm-renderers=[]" -Dvenus=true -Dtests=false -Dvideo=false -Dtracing=none &&
+    meson compile -C build &&
+    meson install -C build )
+  export PKG_CONFIG_PATH="$VIRGL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
+fi
 
 # QEMU's configure creates a Python venv (mkvenv) that needs "distlib" (and
 # importable meson/pycotap, else it tries a pip install that a restrictive
@@ -236,6 +265,11 @@ for f in angle libangle libepoxy-angle libepoxy virglrenderer; do
   CPATH="${CPATH:+$CPATH:}$p/include"
   LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$p/lib"
 done
+if [[ -n "$VIRGL_PREFIX" ]]; then
+  GLFLAGS="--extra-cflags=-I$VIRGL_PREFIX/include --extra-ldflags=-L$VIRGL_PREFIX/lib $GLFLAGS"
+  CPATH="$VIRGL_PREFIX/include:$CPATH"
+  LIBRARY_PATH="$VIRGL_PREFIX/lib:$LIBRARY_PATH"
+fi
 export CPATH LIBRARY_PATH
 # Only enable the GL/virgl stack when accelerated virglrenderer is available.
 # Without it (GL_ACCEL=0) build a plain HVF QEMU — enabling virglrenderer with no
@@ -283,6 +317,7 @@ for fw in edk2-aarch64-code edk2-arm-vars; do
   fi
 done
 
+echo "==> qemu-system-aarch64 links virglrenderer from: $(otool -L "$BUNDLE/bin/qemu-system-aarch64" | grep -o '[^ ]*virglrenderer[^ ]*' || echo none)"
 echo "==> Bundling dylibs (dylibbundler) and fixing rpaths"
 dylibbundler --overwrite-files --bundle-deps --create-dir \
   --fix-file "$BUNDLE/bin/qemu-system-aarch64" \
@@ -300,7 +335,7 @@ fi
 # Venus runs in virgl_render_server, which virglrenderer spawns on the first
 # Venus context. Its compiled-in path points into the build machine's Homebrew
 # cellar, so ship it in libexec/ and have vee pass RENDER_SERVER_EXEC_PATH.
-VIRGL="$(brew --prefix startergo/virglrenderer/virglrenderer 2>/dev/null || true)"
+VIRGL="${VIRGL_PREFIX:-$(brew --prefix startergo/virglrenderer/virglrenderer 2>/dev/null || true)}"
 if [[ -n "$VIRGL" && -x "$VIRGL/libexec/virgl_render_server" ]]; then
   mkdir -p "$BUNDLE/libexec"
   cp "$VIRGL/libexec/virgl_render_server" "$BUNDLE/libexec/"
