@@ -172,7 +172,16 @@ jobs:
         env:
           QEMU_VERSION: ${{ inputs.qemu_version }}
           VEE_SUFFIX: ${{ inputs.vee_suffix }}
-        run: bash scripts/build-qemu-macos.sh
+        run: |
+          set -o pipefail
+          bash scripts/build-qemu-macos.sh 2>&1 | tee build.log
+
+      - name: Surface the build failure
+        # Repeat the tail of the log as annotations, which show on the run
+        # summary without downloading the full job log.
+        if: failure()
+        run: |
+          tail -n 60 build.log | sed -e 's/%/%25/g' -e 's/^/::error title=build-qemu-macos::/'
 
       - name: Show checksum
         run: cat dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
