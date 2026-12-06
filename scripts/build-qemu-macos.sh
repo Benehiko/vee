@@ -137,6 +137,14 @@ VIRGL_PREFIX=""
 if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
   echo "==> Building virglrenderer with SOCK_STREAM render-server sockets"
   brew install meson ninja || true
+  # virglrenderer's gallium build generates code with PyYAML.
+  if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+    PIP_REQUIRE_VIRTUALENV=false python3 -m pip install --user pyyaml >/dev/null 2>&1 ||
+      PIP_REQUIRE_VIRTUALENV=false python3 -m pip install --break-system-packages pyyaml >/dev/null 2>&1 ||
+      PIP_REQUIRE_VIRTUALENV=false python3 -m pip install --user --break-system-packages pyyaml >/dev/null 2>&1 ||
+      true
+  fi
+  python3 -c 'import yaml' || { echo "error: PyYAML unavailable for $(command -v python3); virglrenderer cannot configure" >&2; exit 1; }
   VIRGL_TAP_DIR="$(brew --repository)/Library/Taps/startergo/homebrew-virglrenderer"
   VIRGL_FORMULA="$VIRGL_TAP_DIR/Formula/virglrenderer.rb"
   VIRGL_SRC="$WORK/virglrenderer-src"
