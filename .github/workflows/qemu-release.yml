@@ -181,7 +181,12 @@ jobs:
         # summary without downloading the full job log.
         if: failure()
         run: |
-          tail -n 60 build.log | sed -e 's/%/%25/g' -e 's/^/::error title=build-qemu-macos::/'
+          # GitHub keeps 10 error and 10 warning annotations per step: spend
+          # the errors on compiler errors and the warnings on vee's own steps.
+          grep -E 'error:|FAILED:|fatal|Undefined symbols|ld: ' build.log | head -n 10 |
+            sed -e 's/%/%25/g' -e 's/^/::error title=build-qemu-macos::/'
+          grep -E '^==> |site\(s\)|^warning: |^error: ' build.log | tail -n 10 |
+            sed -e 's/%/%25/g' -e 's/^/::warning title=build-qemu-macos::/'
 
       - name: Show checksum
         run: cat dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
