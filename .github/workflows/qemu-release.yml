@@ -185,7 +185,8 @@ jobs:
         run: |
           # GitHub keeps 10 error and 10 warning annotations per step: spend
           # the errors on compiler errors and the warnings on vee's own steps.
-          grep -E 'error:|FAILED:|fatal|Undefined symbols|ld: ' build.log | head -n 10 |
+          { grep -E -A6 'Undefined symbols' build.log | head -n 7
+            grep -E 'FAILED:|fatal error' build.log | head -n 3; } |
             sed -e 's/%/%25/g' -e 's/^/::error title=build-qemu-macos::/'
           grep -E '^==> |site\(s\)|^warning: |^error: ' build.log | tail -n 10 |
             sed -e 's/%/%25/g' -e 's/^/::warning title=build-qemu-macos::/'
