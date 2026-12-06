@@ -98,6 +98,8 @@ type Opts struct {
 	// "tablet" (absolute, default) or "mouse" (relative, for pointer-locked
 	// games).
 	Pointer string
+	// Audio attaches an output-only sound card played through the host.
+	Audio bool
 	// HeliosSetup is the host path to HeliosSetup.exe for GPU mode helios
 	// (windows template only).
 	HeliosSetup string
@@ -641,6 +643,12 @@ func applyOverrides(ctx context.Context, cfg *vm.VMConfig, opts Opts, prov provi
 	}
 	if opts.Pointer != "" {
 		cfg.GPU.Pointer = opts.Pointer
+	}
+	if opts.Audio {
+		if cfg.BackendName() != backend.QEMU {
+			return fmt.Errorf("--audio needs the %s backend (this VM uses %s)", backend.QEMU, cfg.BackendName())
+		}
+		cfg.Audio = true
 	}
 	if opts.HostMem != "" {
 		cfg.GPU.HostMem = opts.HostMem

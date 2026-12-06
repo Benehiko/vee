@@ -18,6 +18,7 @@ var (
 	configNICMode    string
 	configNICBridge  string
 	configGPUVenus   bool
+	configAudio      bool
 )
 
 var configCmd = &cobra.Command{
@@ -65,6 +66,17 @@ on the VM's next start.`,
 				return err
 			}
 			fmt.Printf("pointer set to %s; takes effect the next time %s starts\n", configPointer, name)
+			return nil
+		}
+		if cmd.Flags().Changed("audio") {
+			if name == "" {
+				return fmt.Errorf("--audio requires a VM name")
+			}
+			mgr := vm.NewManager(prov)
+			if err := mgr.SetAudio(name, configAudio); err != nil {
+				return err
+			}
+			fmt.Printf("audio set to %t; takes effect the next time %s starts\n", configAudio, name)
 			return nil
 		}
 		if cmd.Flags().Changed("gpu-venus") {
@@ -140,6 +152,7 @@ on the VM's next start.`,
 
 func init() {
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
+	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
 	configCmd.Flags().BoolVar(&configGPUVenus, "gpu-venus", false, "Turn Vulkan-over-virtio (Venus) on or off for a virtio-GPU VM, e.g. --gpu-venus=false; turning it off also clears host_mem; applies on the next start")
 	configCmd.Flags().IntVar(&configSSHPort, "ssh-port", 0, "Set the host port forwarded to VM port 22 (applied live to a running user-mode NAT VM)")
 	configCmd.Flags().StringVar(&configCPUPinning, "cpu-pinning", "", "Comma-separated host CPU indices to pin the VM's vCPU threads to, e.g. 2,3,4,5,6,7,8,9 (empty clears pinning); applies on the next start")

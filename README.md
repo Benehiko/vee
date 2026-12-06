@@ -247,7 +247,7 @@ See [docs/gpu-passthrough-gaming.md](docs/gpu-passthrough-gaming.md) for Sunshin
 | `vee qmp <name> <command>` | Send a QMP (QEMU Machine Protocol) command to a running VM |
 | `vee screenshot <name> [file.png]` | Capture a running VM's display to a PNG file (works headless; QEMU backend) |
 | `vee view <name>` | Open or connect to a VM's display (SPICE, GPU, or Screen Sharing for a macOS guest; `--native` opens the vz helper's own window — works in recoveryOS, at the login window, and during install) |
-| `vee config <name>` | Edit a VM's configuration in an interactive TUI (`--ssh-port` changes the forwarded SSH port directly, live on a running VM) |
+| `vee config <name>` | Edit a VM's configuration in an interactive TUI (`--ssh-port` changes the forwarded SSH port directly, live on a running VM; `--audio` turns the guest sound card on or off) |
 | `vee check <name>` | Run health checks on an installed VM |
 | `vee network <name>` | Show firewall, VPN, DNS, route, and egress state of a running VM |
 | `vee backup <name>` | Back up directories from a running VM |
@@ -414,6 +414,7 @@ docs also live in this repo:
 - [docs/mcp.md](docs/mcp.md) — the MCP server: tool reference and agent registration
 - [docs/claude-skill.md](docs/claude-skill.md): the Claude Code skill for driving vee VMs, and how to install it globally
 - [docs/gpu-passthrough-gaming.md](docs/gpu-passthrough-gaming.md) — Sunshine + Moonlight streaming over GPU passthrough
+- [docs/audio.md](docs/audio.md): guest sound cards played through the host (`--audio`)
 - [docs/media-sources.md](docs/media-sources.md) — attaching NFS/SMB/host-dir/block/USB media to VMs
 - [docs/pacman-mirror.md](docs/pacman-mirror.md) — host-side pacman caching proxy for Arch VMs
 - [docs/networking.md](docs/networking.md): NIC modes, and why user-mode NAT turns guest IPv6 off on hosts without a global IPv6 address

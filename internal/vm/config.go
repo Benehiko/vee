@@ -339,6 +339,9 @@ type VMConfig struct {
 	SSHPort      int      `yaml:"ssh_port,omitempty"      json:"ssh_port,omitempty"`
 	GuestAgent   bool     `yaml:"guest_agent,omitempty"   json:"guest_agent,omitempty"`
 	ExtraDevices []string `yaml:"extra_devices,omitempty" json:"extra_devices,omitempty"`
+	// Audio attaches an output-only sound card played through the host's
+	// audio API (Core Audio on macOS). QEMU backend only.
+	Audio bool `yaml:"audio,omitempty"         json:"audio,omitempty"`
 	// InstallDevices are -device values attached only while the install is
 	// pending, then stripped from the config on the first start after it
 	// completes — like InstallISO disks. E.g. a bootstrap VGA adapter that
