@@ -64,6 +64,7 @@ type BaseMachine struct {
 	disks        []*Disk
 	virtiofsd    []*Virtiofsd
 	spice        *Spice
+	audio        *Audio
 	nics         []*NIC
 	uefi         *UEFI
 	qmpSocket    string
@@ -460,6 +461,10 @@ func (q *BaseMachine) Args() []string {
 
 	if q.spice != nil {
 		args = append(args, q.spice.Args()...)
+	}
+
+	if q.audio != nil {
+		args = append(args, q.audio.Args()...)
 	}
 
 	for _, vfio := range q.vfioDevices {

@@ -2280,6 +2280,14 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 		opts = append(opts, qemu.WithCPUPinning(cfg.CPUPinning))
 	}
 
+	// Sound card played through the host audio API.
+	if cfg.Audio {
+		opts = append(opts, qemu.WithAudio(&qemu.Audio{
+			Backend: qemu.DefaultAudioBackend(platform.HostOS()),
+			Windows: cfg.WindowsGuest(),
+		}))
+	}
+
 	// RTC
 	if cfg.RTC != "" {
 		opts = append(opts, qemu.WithRTC(cfg.RTC))
