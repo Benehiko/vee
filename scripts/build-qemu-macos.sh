@@ -133,6 +133,10 @@ export PKG_CONFIG_PATH="$PKGS"
 # order, the same meson options, against the bottled ANGLE and libepoxy. The
 # only difference is the __APPLE__ branch flipped to SOCK_STREAM. QEMU then
 # links against this build. VEE_VENUS_STREAM_SOCKET=0 keeps the bottle.
+#
+# The render server also runs each Venus context in a thread instead of a
+# forked child: a child forked without exec cannot reach macOS XPC services,
+# so MoltenVK fails to compile shaders ("Unable to reach MTLCompilerService").
 VIRGL_PREFIX=""
 if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
   echo "==> Building virglrenderer with SOCK_STREAM render-server sockets"
@@ -189,7 +193,8 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
     meson setup build --prefix="$VIRGL_PREFIX" --libdir=lib --buildtype=release \
       "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" \
       "--pkg-config-path=$ANGLE_P/lib/pkgconfig:$EPOXY_P/lib/pkgconfig" \
-      "-Ddrm-renderers=[]" -Dvenus=true -Dtests=false -Dvideo=false -Dtracing=none &&
+      "-Ddrm-renderers=[]" -Dvenus=true -Drender-server-worker=thread \
+      -Dtests=false -Dvideo=false -Dtracing=none &&
     meson compile -C build &&
     meson install -C build )
   export PKG_CONFIG_PATH="$VIRGL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
