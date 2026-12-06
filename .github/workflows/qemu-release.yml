@@ -164,7 +164,9 @@ jobs:
   build-macos:
     name: Build vee-qemu (darwin-arm64)
     # Apple Silicon runner: HVF + cocoa + virglrenderer/ANGLE are arm64/macOS only.
-    runs-on: macos-15
+    # macOS 26: the startergo ANGLE tap bottles for arm64_tahoe only, and its
+    # source build fails, so an older runner cannot install the GL stack.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
