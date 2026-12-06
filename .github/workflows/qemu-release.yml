@@ -11,10 +11,16 @@ on:
         description: "vee build suffix (e.g. vee1)"
         required: true
         default: "vee1"
+      publish:
+        description: "Build every platform and publish a GitHub release. Off: build darwin-arm64 only and keep it as a workflow artifact (for testing an experimental build)."
+        type: boolean
+        required: false
+        default: true
 
 jobs:
   build:
     name: Build vee-qemu (${{ matrix.arch }})
+    if: ${{ inputs.publish }}
     # Each arch builds on a native runner so the QEMU compile is not emulated:
     # amd64 on the x86_64 ubuntu runner, arm64 on the native ARM64 runner. This
     # avoids the very slow (and binfmt-fragile) emulated cross-arch container.
@@ -182,6 +188,7 @@ jobs:
 
   build-windows:
     name: Build vee-qemu (windows-amd64)
+    if: ${{ inputs.publish }}
     # Cross-compiled from Linux with MinGW-w64; --enable-whpx targets the Windows
     # Hypervisor Platform. No Windows runner needed. Built inside a Fedora
     # container: Fedora ships the full mingw64-* stack (glib2, pixman, SDL2, …)
@@ -216,6 +223,7 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [build, build-macos, build-windows]
+    if: ${{ inputs.publish }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

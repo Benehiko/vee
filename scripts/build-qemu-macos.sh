@@ -91,7 +91,34 @@ done
 for f in startergo/gn/gn startergo/libepoxy/libepoxy startergo/angle/angle; do
   brew install "$f" 2>/dev/null || true
 done
-if ! brew install startergo/virglrenderer/virglrenderer; then
+# Venus on macOS: virglrenderer runs Venus in a separate render-server process
+# and talks to it over an AF_UNIX socketpair. Upstream asks for SOCK_SEQPACKET,
+# which macOS does not implement (socketpair fails with EPROTONOSUPPORT). The
+# tap's macOS patch already carries the stream-framing code for sockets
+# without packet boundaries, but its __APPLE__ branch still requests
+# SOCK_SEQPACKET, so the framing never runs and Venus cannot start. Flip that
+# branch to SOCK_STREAM in the tap's patch and build virglrenderer from source
+# instead of pouring the bottle. VEE_VENUS_STREAM_SOCKET=0 keeps the bottle.
+VIRGL_TAP_DIR="$(brew --repository)/Library/Taps/startergo/homebrew-virglrenderer"
+VIRGL_INSTALL_ARGS=()
+if [[ "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" && -d "$VIRGL_TAP_DIR/patches" ]]; then
+  echo "==> Patching virglrenderer render-server sockets to SOCK_STREAM on macOS"
+  n=0
+  for pf in "$VIRGL_TAP_DIR"/patches/*.patch; do
+    c=$(perl -0777 -ne '$c = () = /^\+#ifdef __APPLE__\n\+   int type = SOCK_SEQPACKET;/mg; print $c' "$pf")
+    if [[ "$c" -gt 0 ]]; then
+      perl -0777 -pi -e 's/^(\+#ifdef __APPLE__\n\+   int type = )SOCK_SEQPACKET;/${1}SOCK_STREAM;/mg' "$pf"
+      echo "    $(basename "$pf"): $c site(s)"
+      n=$((n + c))
+    fi
+  done
+  if [[ "$n" -eq 0 ]]; then
+    echo "error: no __APPLE__ SOCK_SEQPACKET site found in the virglrenderer tap patches; the tap changed, update this step" >&2
+    exit 1
+  fi
+  VIRGL_INSTALL_ARGS=(--build-from-source)
+fi
+if ! HOMEBREW_NO_AUTO_UPDATE=1 brew install "${VIRGL_INSTALL_ARGS[@]}" startergo/virglrenderer/virglrenderer; then
   # A failed `brew link` (the ANGLE tap bundles vulkan headers that collide
   # with the vulkan-headers formula) still leaves usable kegs behind, and the
   # include/lib paths below come from `brew --prefix`, which resolves unlinked
@@ -270,6 +297,26 @@ if [[ -n "$ANGLE" && -f "$ANGLE/lib/libEGL.dylib" ]]; then
   cp "$ANGLE/lib/libEGL.dylib" "$ANGLE/lib/libGLESv2.dylib" "$BUNDLE/lib/"
 fi
 
+# Venus runs in virgl_render_server, which virglrenderer spawns on the first
+# Venus context. Its compiled-in path points into the build machine's Homebrew
+# cellar, so ship it in libexec/ and have vee pass RENDER_SERVER_EXEC_PATH.
+VIRGL="$(brew --prefix startergo/virglrenderer/virglrenderer 2>/dev/null || true)"
+if [[ -n "$VIRGL" && -x "$VIRGL/libexec/virgl_render_server" ]]; then
+  mkdir -p "$BUNDLE/libexec"
+  cp "$VIRGL/libexec/virgl_render_server" "$BUNDLE/libexec/"
+  chmod u+w "$BUNDLE/libexec/virgl_render_server"
+  dylibbundler --overwrite-files --bundle-deps \
+    --fix-file "$BUNDLE/libexec/virgl_render_server" \
+    --dest-dir "$BUNDLE/lib" \
+    --install-path "@loader_path/../lib"
+  echo "==> virgl_render_server links:"
+  otool -L "$BUNDLE/libexec/virgl_render_server"
+  echo "==> Vulkan names virglrenderer may dlopen:"
+  strings "$BUNDLE/lib/libvirglrenderer.1.dylib" | grep -iE 'vulkan|moltenvk' | grep -iE '\.dylib|\.so' || true
+else
+  echo "warning: no virgl_render_server in the virglrenderer keg; Venus will not work" >&2
+fi
+
 # MoltenVK for Venus/Vulkan: copy the dylib + an ICD manifest the guest-facing
 # host Vulkan loader can find relative to the bundle.
 MVK="$(brew --prefix molten-vk 2>/dev/null || true)"
@@ -285,6 +332,9 @@ echo "==> Code signing (ad-hoc) with hypervisor entitlement"
 ENTITLEMENTS="$REPO_ROOT/internal/qemubin/qemu-entitlements.plist"
 # Sign dylibs first, then the main binary last (so its signature stays valid).
 find "$BUNDLE/lib" -name '*.dylib' -exec codesign --force --sign - --timestamp=none {} \;
+if [[ -f "$BUNDLE/libexec/virgl_render_server" ]]; then
+  codesign --force --sign - --timestamp=none "$BUNDLE/libexec/virgl_render_server"
+fi
 codesign --force --sign - --entitlements "$ENTITLEMENTS" --timestamp=none \
   "$BUNDLE/bin/qemu-system-aarch64"
 codesign --verify --verbose "$BUNDLE/bin/qemu-system-aarch64"
@@ -304,7 +354,7 @@ RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
 
 echo "==> Packaging $ASSET.tar.gz"
 mkdir -p "$OUT"
-( cd "$BUNDLE" && tar czf "$OUT/$ASSET.tar.gz" bin lib share )
+( cd "$BUNDLE" && tar czf "$OUT/$ASSET.tar.gz" bin lib share $([[ -d libexec ]] && echo libexec) )
 ( cd "$OUT" && shasum -a 256 "$ASSET.tar.gz" | tee "$ASSET.tar.gz.sha256" )
 
 # INSTALL_LOCAL=1 drops the freshly built bundle straight into ~/.vee so vee
