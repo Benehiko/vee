@@ -173,6 +173,16 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
     echo "error: no __APPLE__ SOCK_SEQPACKET site in the virglrenderer tap patches; the tap changed, update this step" >&2
     exit 1
   fi
+  # The tap's macOS port watches SIGCHLD through a kqueue and then insists on
+  # O_NONBLOCK for it, but macOS rejects O_NONBLOCK on kqueue descriptors, so
+  # every worker jail fails to start ("failed to set kqueue non-blocking").
+  # The drain already polls the kqueue with a zero timeout, so keep the
+  # descriptor blocking.
+  if ! perl -0777 -pi -e 's/if \(flags == -1 \|\| fcntl\(kq, F_SETFL, flags \| O_NONBLOCK\) == -1\) \{\n(\s*)render_log\("failed to set kqueue non-blocking"\);/if (flags == -1) {\n${1}render_log("failed to query kqueue flags");/ or exit 1' "$VIRGL_SRC/server/render_worker.c"; then
+    echo "error: kqueue O_NONBLOCK site not found in server/render_worker.c; the tap changed, update this step" >&2
+    exit 1
+  fi
+  echo "    server/render_worker.c: kqueue left blocking"
   ANGLE_P="$(brew --prefix startergo/angle/angle)"
   EPOXY_P="$(brew --prefix startergo/libepoxy/libepoxy)"
   ( cd "$VIRGL_SRC" &&
@@ -365,6 +375,10 @@ fi
 MVK="$(brew --prefix molten-vk 2>/dev/null || true)"
 if [[ -n "$MVK" && -f "$MVK/lib/libMoltenVK.dylib" ]]; then
   cp "$MVK/lib/libMoltenVK.dylib" "$BUNDLE/lib/"
+  # virgl_render_server dlopens the Vulkan loader by name (libvulkan.1.dylib).
+  # vee ships no loader; MoltenVK exports the same entry points, so point the
+  # loader name at it.
+  ln -sf libMoltenVK.dylib "$BUNDLE/lib/libvulkan.1.dylib"
   mkdir -p "$BUNDLE/share/vulkan/icd.d"
   cat > "$BUNDLE/share/vulkan/icd.d/MoltenVK_icd.json" <<'JSON'
 { "file_format_version": "1.0.0", "ICD": { "library_path": "../../../lib/libMoltenVK.dylib", "api_version": "1.2.0" } }
