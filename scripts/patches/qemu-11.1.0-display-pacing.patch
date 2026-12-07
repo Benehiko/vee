@@ -34,25 +34,3 @@ index f3a5676..98625f2 100644
      }
  }
  
-diff --git a/ui/cocoa.m b/ui/cocoa.m
-index 6be3a03..13a1718 100644
---- a/ui/cocoa.m
-+++ b/ui/cocoa.m
-@@ -2390,6 +2390,17 @@ static void cocoa_display_init(DisplayState *ds, DisplayOptions *opts)
-     // register vga output callbacks with the ops cocoa_display_init picked
-     // (GL or 2D)
-     qemu_console_register_listener(dcl.con, &dcl, dcl.ops);
-+    /*
-+     * Redraw at the screen's refresh rate. QEMU's 30 ms default caps the
-+     * window at about 33 frames per second whatever the guest renders.
-+     */
-+    {
-+        NSScreen *screen = [[cocoaView window] screen] ?: [NSScreen mainScreen];
-+        NSInteger fps = [screen maximumFramesPerSecond];
-+        if (fps > 0) {
-+            qemu_console_listener_set_refresh(&dcl, MAX(1000 / fps, 1));
-+        }
-+    }
-     qemu_add_mouse_mode_change_notifier(&mouse_mode_change_notifier);
-     [cocoaView notifyMouseModeChange];
-     [cocoaView updateUIInfo];
