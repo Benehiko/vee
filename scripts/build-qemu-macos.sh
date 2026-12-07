@@ -416,7 +416,25 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   rm -rf "$MVK_SRC"
   git clone --filter=blob:none https://github.com/utmapp/MoltenVK.git "$MVK_SRC"
   git -C "$MVK_SRC" checkout --quiet "$MVK_REF"
-  ( cd "$MVK_SRC" && ./fetchDependencies --macos && make macos )
+  # UTM's SPIRV-Cross fork emits invalid MSL for robust loads of structs and
+  # bounds-checks buffer-device-address accesses; patch it before
+  # fetchDependencies builds it into MoltenVK (via --spirv-cross-root; the
+  # script ignores a SPIRV_CROSS_ROOT environment variable).
+  SPVC_PATCH="$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch"
+  SPVC_ROOT=""
+  if [[ -f "$SPVC_PATCH" ]]; then
+    SPVC_SRC="$WORK/spirv-cross"
+    SPVC_REV=$(cat "$MVK_SRC/ExternalRevisions/SPIRV-Cross_repo_revision")
+    rm -rf "$SPVC_SRC"
+    git clone --filter=blob:none https://github.com/utmapp/SPIRV-Cross.git "$SPVC_SRC"
+    git -C "$SPVC_SRC" checkout --quiet "$SPVC_REV"
+    echo "==> Applying $(basename "$SPVC_PATCH") to SPIRV-Cross @ ${SPVC_REV:0:12}"
+    patch -d "$SPVC_SRC" -p1 --no-backup-if-mismatch < "$SPVC_PATCH"
+    mkdir -p "$OUT"
+    cp "$SPVC_PATCH" "$OUT/"
+    SPVC_ROOT="$SPVC_SRC"
+  fi
+  ( cd "$MVK_SRC" && ./fetchDependencies --macos ${SPVC_ROOT:+--spirv-cross-root "$SPVC_ROOT"} && make macos )
   MVK_DYLIB="$MVK_SRC/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
   [[ -f "$MVK_DYLIB" ]] || MVK_DYLIB="$MVK_SRC/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
   [[ -f "$MVK_DYLIB" ]] || { echo "error: MoltenVK build produced no libMoltenVK.dylib" >&2; exit 1; }

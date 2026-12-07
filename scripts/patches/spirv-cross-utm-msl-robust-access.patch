@@ -1,0 +1,156 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): fix MSL output that
+Metal rejects for DXIL-derived and vkd3d-proton shaders.
+
+Robust buffer access (robust_buffer_access2):
+- A bounds-checked load is wrapped as "(in_bounds ? load : T(0))". T(0)
+  is not valid MSL for a struct, array or matrix; value-initialize those
+  with T{}.
+- The check also ran on accesses through a physical storage buffer
+  pointer, sized by the block that held the pointer. Buffer device
+  address accesses are outside robustness; skip them.
+- For an array of buffer descriptors the check clamped the descriptor
+  index against the buffer length and divided the per-descriptor size
+  table, a pointer, as if it were one size. Leave buffers reached through
+  a descriptor array unchecked until the check can use the size of the
+  selected descriptor.
+
+Stage IO:
+- An IO variable that shares its location with others through Component
+  decorations is emitted as a stack local and copied into the m_location_N
+  member. When outputs live in device memory (a vertex shader run as a
+  compute kernel for tessellation), component-wise stores to that local
+  still got a device pointer cast ("C-style cast from 'float3 *' to
+  'device float *'"). Treat those variables as thread storage.
+- Metal has no cull distance output, so CullDistance is a stack array
+  flattened into user varyings, yet writes to it were qualified as
+  members of the stage-out struct ("no member named 'gl_CullDistance' in
+  'main0_out'"). Name the stack array instead.
+
+Descriptors:
+- A binding that overlaps another is read through a reinterpret_cast of
+  the first binding's argument-buffer member. That member is declared
+  __restrict and the cast target was not, which casts the qualifier away;
+  keep __restrict on the alias.
+- A temporary that holds a texture or sampler handle, hoisted out of a
+  branch, was declared with the argument buffer's address space
+  ("constant texture2d<float> _49;"), which MSL refuses for a local.
+  Declare handle temporaries without one.
+
+Venus creates pipelines asynchronously, so a shader that failed here broke
+the guest's whole Venus context the first time its pipeline was bound.
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index 2b291113..7bebda92 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -3513,6 +3513,8 @@ bool CompilerMSL::add_component_variable_to_interface_block(StorageClass storage
+ 		// Just emit an early-declared variable and fixup as needed.
+ 		// Arrays need to be unrolled here since each location might need a different number of components.
+ 		entry_func.add_local_variable(var.self);
++		// The variable now lives on the stack, whatever the IO storage would be.
++		component_local_io_vars.insert(var.self);
+ 		vars_needing_early_declaration.push_back(var.self);
+ 
+ 		if (var.storage == StorageClassInput)
+@@ -10188,8 +10190,15 @@ void CompilerMSL::access_chain_internal_append_index(std::string &expr, uint32_t
+ 	// Apply to arrays in buffers that we've tracked during preprocessing
+ 	if (msl_options.robust_buffer_access2 && type)
+ 	{
++		// Accesses through a buffer device address are outside robustness;
++		// the backing variable found here is whatever block held the pointer.
+ 		auto *var = maybe_get_backing_variable(base);
+-		if (var && buffers_requiring_robust_access.count(var->self))
++		bool through_pointer = expression_type(base).storage == StorageClassPhysicalStorageBuffer;
++		// An array of buffer descriptors has one size per descriptor, so the
++		// single-buffer length expression does not apply. Leave such buffers
++		// unchecked until the check can use the selected descriptor's size.
++		bool descriptor_array = var && !get_variable_data_type(*var).array.empty();
++		if (var && !through_pointer && !descriptor_array && buffers_requiring_robust_access.count(var->self))
+ 		{
+ 			// Only apply to runtime-sized array accesses with runtime indices
+ 			// Fixed-size arrays have compile-time known bounds and don't need runtime checking
+@@ -10370,7 +10379,11 @@ void CompilerMSL::emit_instruction(const Instruction &instruction)
+ 				auto &loaded_type = get<SPIRType>(result_type);
+ 				// Generate a proper zero expression using type constructor
+ 				// to_zero_initialized_expression returns {} which doesn't work in ternary
+-				string zero_expr = join(type_to_glsl(loaded_type), "(0)");
++				// T(0) is only valid for scalars and vectors; structs and arrays
++				// need value-initialization, which also works inside a ternary.
++				bool aggregate = loaded_type.basetype == SPIRType::Struct || is_array(loaded_type) ||
++				                 loaded_type.columns > 1;
++				string zero_expr = join(type_to_glsl(loaded_type), aggregate ? "{}" : "(0)");
+ 
+ 				// Wrap the expression with a select: (in_bounds) ? loaded_value : zero
+ 				expr->expression = join("(", info.bounds_check_condition, " ? ", expr->expression, " : ", zero_expr, ")");
+@@ -18502,7 +18515,10 @@ string CompilerMSL::type_to_glsl(const SPIRType &type, uint32_t id, bool member)
+ 		case SPIRType::Image:
+ 		case SPIRType::SampledImage:
+ 		case SPIRType::Sampler:
+-			// These are handles.
++			// These are handles. A temporary holds the handle by value, and
++			// MSL does not allow an address space on a local variable.
++			if ((!id || ir.ids[id].get_type() != TypeVariable) && !is_array(type))
++				return type_to_glsl(*p_parent_type, id);
+ 			break;
+ 		default:
+ 			// Anything else can be a raw pointer.
+@@ -18749,6 +18765,7 @@ bool CompilerMSL::variable_decl_is_remapped_storage(const SPIRVariable &variable
+ 		// so we just ignore that case.
+ 
+ 		return (variable.storage == StorageClassOutput || variable.storage == StorageClassInput) &&
++		       !component_local_io_vars.count(variable.self) &&
+ 		       !variable_storage_requires_stage_io(variable.storage) &&
+ 		       (variable.storage != StorageClassOutput || !is_stage_output_variable_masked(variable)) &&
+ 		       (get_execution_model() != ExecutionModelGeometry); // Geometry input/output variables are stored on stack, prevent code from thinking they're device memory.
+@@ -19642,6 +19659,12 @@ string CompilerMSL::builtin_to_glsl(BuiltIn builtin, StorageClass storage)
+ 			break;
+ 		if (is_mesh_shader())
+ 			break;
++		// Metal has no cull distance output: CullDistance lives in a stack
++		// array that is flattened into user varyings, so it has no member in
++		// the stage-out struct.
++		if (builtin == BuiltInCullDistance && storage != StorageClassInput &&
++		    get_execution_model() != ExecutionModelGeometry)
++			return CompilerGLSL::builtin_to_glsl(builtin, storage);
+ 		if (storage != StorageClassInput && current_function && (current_function->self == ir.default_entry_point) &&
+ 		    !is_stage_output_builtin_masked(builtin))
+ 		{
+@@ -21407,16 +21430,22 @@ void CompilerMSL::emit_argument_buffer_aliased_descriptor(const SPIRVariable &al
+ 		bool needs_post_cast_deref = !is_array(data_type);
+ 		string ref_type = needs_post_cast_deref ? "&" : join("(&)", type_to_array_glsl(var_type, aliased_var.self));
+ 
++		// The aliased member may be declared __restrict; a cast to a pointer
++		// type without it would cast the qualifier away, so keep it.
++		string alias_type = type_to_glsl(var_type, aliased_var.self, true);
++		if (alias_type.back() == '*')
++			alias_type += " __restrict";
++
+ 		if (is_var_runtime_size_array(aliased_var))
+ 		{
+ 			name = join("reinterpret_cast<",
+-			            type_to_glsl(var_type, aliased_var.self, true), " ", descriptor_storage, " *>(&",
++			            alias_type, " ", descriptor_storage, " *>(&",
+ 			            unqualified_name, ")");
+ 		}
+ 		else
+ 		{
+ 			name = join(needs_post_cast_deref ? "*" : "", "reinterpret_cast<",
+-			            type_to_glsl(var_type, aliased_var.self, true), " ", descriptor_storage, " ",
++			            alias_type, " ", descriptor_storage, " ",
+ 			            ref_type,
+ 			            ">(", unqualified_name, ");");
+ 		}
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 94a23dea..25127c76 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -1051,6 +1051,9 @@ protected:
+ 
+ 	std::unordered_map<uint32_t, std::set<uint32_t>> function_global_vars;
+ 	std::unordered_set<uint32_t> functions_needing_mesh_stream;
++	// IO variables emitted as stack locals because they share a location
++	// with other variables through Component decorations.
++	std::unordered_set<uint32_t> component_local_io_vars;
+ 	void extract_global_variables_from_function(uint32_t func_id, std::set<uint32_t> &added_arg_ids,
+ 	                                            std::unordered_set<uint32_t> &global_var_ids,
+ 	                                            std::unordered_set<uint32_t> &processed_func_ids);
