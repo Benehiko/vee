@@ -153,6 +153,8 @@ The same settings exist on the MCP `vm_create` tool (`gpu_mode`,
 `helios_setup`, `qemu_binary`, `qemu_env`, `vnc`, `render_node`,
 `helios_bootstrap_vga`), and in `vm.yaml` afterwards (`qemu_binary`,
 `qemu_env`, `gpu.host_mem`, `gpu.vnc`, `gpu.render_node`).
+To point an existing VM at a different build of the fork, run
+`vee config <vm> --qemu-binary <path>`; it applies on the next start.
 
 ### What the VM looks like
 

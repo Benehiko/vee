@@ -60,6 +60,16 @@ Variables you set yourself in the environment take precedence. A VM with its
 own `qemu_binary` gets the same treatment when that binary sits in a bundle
 with a render server; otherwise vee leaves it alone.
 
+To try a QEMU bundle other than the managed one, such as a CI test build,
+unpack it anywhere and point the VM at its binary:
+
+```sh
+vee config mydesk --qemu-binary ~/.vee/qemu-test/bin/qemu-system-aarch64
+vee stop mydesk && vee start mydesk
+# back to the managed bundle:
+vee config mydesk --qemu-binary=
+```
+
 ## The bundle
 
 `scripts/build-qemu-macos.sh` builds the stack that makes this work:

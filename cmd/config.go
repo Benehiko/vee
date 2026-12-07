@@ -19,6 +19,7 @@ var (
 	configNICBridge  string
 	configGPUVenus   bool
 	configAudio      bool
+	configQemuBinary string
 )
 
 var configCmd = &cobra.Command{
@@ -32,9 +33,9 @@ If omitted, the VM list opens and you can navigate to the VM you want to edit.
 
 With --ssh-port the change is made directly (no TUI): the port is saved to the
 VM's config and, if the VM is running on user-mode NAT, forwarded live via QMP
-so no restart is needed. --pointer, --gpu-venus, --cpu-pinning, --memory,
---cpus, and --nic-mode likewise skip the TUI and save directly, taking effect
-on the VM's next start.`,
+so no restart is needed. --pointer, --gpu-venus, --audio, --qemu-binary,
+--cpu-pinning, --memory, --cpus, and --nic-mode likewise skip the TUI and save
+directly, taking effect on the VM's next start.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := ""
@@ -77,6 +78,21 @@ on the VM's next start.`,
 				return err
 			}
 			fmt.Printf("audio set to %t; takes effect the next time %s starts\n", configAudio, name)
+			return nil
+		}
+		if cmd.Flags().Changed("qemu-binary") {
+			if name == "" {
+				return fmt.Errorf("--qemu-binary requires a VM name")
+			}
+			mgr := vm.NewManager(prov)
+			if err := mgr.SetQemuBinary(name, configQemuBinary); err != nil {
+				return err
+			}
+			if configQemuBinary == "" {
+				fmt.Printf("qemu binary cleared; %s uses the vee-managed QEMU from its next start\n", name)
+			} else {
+				fmt.Printf("qemu binary set; takes effect the next time %s starts\n", name)
+			}
 			return nil
 		}
 		if cmd.Flags().Changed("gpu-venus") {
@@ -153,6 +169,7 @@ on the VM's next start.`,
 func init() {
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
 	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
+	configCmd.Flags().StringVar(&configQemuBinary, "qemu-binary", "", "Run this VM with its own qemu-system binary instead of the vee-managed one, e.g. a test bundle's bin/qemu-system-aarch64; --qemu-binary= goes back to the managed build; applies on the next start")
 	configCmd.Flags().BoolVar(&configGPUVenus, "gpu-venus", false, "Turn Vulkan-over-virtio (Venus) on or off for a virtio-GPU VM, e.g. --gpu-venus=false; turning it off also clears host_mem; applies on the next start")
 	configCmd.Flags().IntVar(&configSSHPort, "ssh-port", 0, "Set the host port forwarded to VM port 22 (applied live to a running user-mode NAT VM)")
 	configCmd.Flags().StringVar(&configCPUPinning, "cpu-pinning", "", "Comma-separated host CPU indices to pin the VM's vCPU threads to, e.g. 2,3,4,5,6,7,8,9 (empty clears pinning); applies on the next start")
