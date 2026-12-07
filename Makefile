@@ -26,11 +26,11 @@ HUGO_IMAGE        := hugomods/hugo:go-git-0.147.0
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 ifeq ($(UNAME_S)/$(UNAME_M),Darwin/arm64)
-BUILD_DEPS   := build-vz-helper
-INSTALL_DEPS := install-vz-helper
+BUILD_DEPS   := build-vz-helper build-gamepad-helper
+INSTALL_DEPS := install-vz-helper install-gamepad-helper
 endif
 
-.PHONY: all build build-windows build-vz-helper vz-helper install install-vz-helper clean e2e site lint fmt test hooks licenses
+.PHONY: all build build-windows build-vz-helper vz-helper build-gamepad-helper gamepad-helper install install-vz-helper install-gamepad-helper clean e2e site lint fmt test hooks licenses
 
 all: build
 
@@ -62,6 +62,19 @@ install-vz-helper: build-vz-helper
 
 # Back-compat alias: `make vz-helper` still builds, signs, and installs.
 vz-helper: install-vz-helper
+
+# Build and ad-hoc sign the game controller reader behind `vee gamepad`. It is
+# Swift because it uses Apple's GameController framework; macOS only.
+build-gamepad-helper:
+	swiftc -O -o vee-gamepad-helper cmd/vee-gamepad-helper/main.swift
+	codesign --force --sign - --timestamp=none vee-gamepad-helper
+
+install-gamepad-helper: build-gamepad-helper
+	install -d $(INSTALL_DIR)
+	install -m 755 vee-gamepad-helper $(INSTALL_DIR)/vee-gamepad-helper
+	@echo "Installed to $(INSTALL_DIR)/vee-gamepad-helper"
+
+gamepad-helper: install-gamepad-helper
 
 # Mirror the CI lint job locally: format check (gofumpt + goimports) then lint.
 lint:
@@ -215,4 +228,4 @@ site:
 		hugo server --bind 0.0.0.0 --baseURL http://localhost:1313/vee/
 
 clean:
-	rm -f $(BINARY) $(BINARY).exe vee-vz-helper
+	rm -f $(BINARY) $(BINARY).exe vee-vz-helper vee-gamepad-helper
