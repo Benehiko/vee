@@ -399,6 +399,13 @@ func withHostOS(t *testing.T, goos string) {
 	t.Cleanup(func() { hostOS = prev })
 }
 
+func withMacOS(t *testing.T, major int) {
+	t.Helper()
+	prev := macOSMajor
+	macOSMajor = func() int { return major }
+	t.Cleanup(func() { macOSMajor = prev })
+}
+
 func TestApplyOverridesGPUAccelApplied(t *testing.T) {
 	withHostOS(t, "linux")
 	venus := true
@@ -429,23 +436,57 @@ func TestApplyOverridesVenusWithoutHostMemIsValid(t *testing.T) {
 	}
 }
 
-// The bundled virglrenderer cannot start Venus on macOS, so create must refuse
-// it there instead of producing a guest that hangs at firmware. A custom
-// qemu_binary may carry a virglrenderer that can, so it passes.
+// A managed bundle without the render server cannot start Venus on macOS, so
+// create must refuse it there instead of producing a guest that hangs at
+// firmware. A bundle with the server passes, and so does a custom
+// qemu_binary, which may carry its own virglrenderer.
 func TestApplyOverridesVenusOnMacOS(t *testing.T) {
 	withHostOS(t, "darwin")
+	withMacOS(t, 26)
 	venus := true
+
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin", "qemu-system-aarch64")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := installedQemu
+	installedQemu = func() string { return bin }
+	t.Cleanup(func() { installedQemu = prev })
 
 	err := applyOverrides(context.Background(), &vm.VMConfig{Name: "t1"},
 		Opts{Name: "t1", GPUMode: "virtio", Venus: &venus}, nil)
 	if !errors.Is(err, vm.ErrVenusUnsupportedHost) || !strings.Contains(err.Error(), "--gpu-venus") {
-		t.Fatalf("applyOverrides on macOS: got %v, want ErrVenusUnsupportedHost naming --gpu-venus", err)
+		t.Fatalf("applyOverrides without render server: got %v, want ErrVenusUnsupportedHost naming --gpu-venus", err)
 	}
 
 	cfg := &vm.VMConfig{Name: "t1"}
 	mustApplyOverrides(t, cfg, Opts{Name: "t1", GPUMode: "virtio", Venus: &venus, QemuBinary: "/opt/qemu/bin/qemu-system-aarch64"}, nil)
 	if !cfg.GPU.Venus {
 		t.Errorf("GPU config with custom QEMU: got %+v, want venus enabled", cfg.GPU)
+	}
+
+	server := filepath.Join(root, "libexec", "virgl_render_server")
+	if err := os.MkdirAll(filepath.Dir(server), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(server, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg = &vm.VMConfig{Name: "t1"}
+	mustApplyOverrides(t, cfg, Opts{Name: "t1", GPUMode: "virtio", Venus: &venus}, nil)
+	if !cfg.GPU.Venus {
+		t.Errorf("GPU config with Venus bundle: got %+v, want venus enabled", cfg.GPU)
+	}
+
+	withMacOS(t, 15)
+	err = applyOverrides(context.Background(), &vm.VMConfig{Name: "t1"},
+		Opts{Name: "t1", GPUMode: "virtio", Venus: &venus}, nil)
+	if !errors.Is(err, vm.ErrVenusNeedsMacOS26) {
+		t.Fatalf("applyOverrides on macOS 15: got %v, want ErrVenusNeedsMacOS26", err)
 	}
 }
 

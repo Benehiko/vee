@@ -10,24 +10,48 @@ import (
 	"time"
 )
 
+func fakeBundle(t *testing.T, withServer bool) string {
+	t.Helper()
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin", "qemu-system-aarch64")
+	for _, f := range []string{bin, filepath.Join(root, "libexec", "virgl_render_server")} {
+		if f != bin && !withServer {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(f), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
 func TestValidateVenusHost(t *testing.T) {
+	venusBundle := fakeBundle(t, true)
+	oldBundle := fakeBundle(t, false)
+	venus := GPUConfig{Venus: true}
 	tests := []struct {
 		name    string
-		goos    string
+		host    VenusHost
 		cfg     VMConfig
-		wantErr bool
+		wantErr error
 	}{
-		{name: "venus off on macOS", goos: "darwin", cfg: VMConfig{}},
-		{name: "venus on Linux", goos: "linux", cfg: VMConfig{GPU: GPUConfig{Venus: true}}},
-		{name: "venus on macOS with bundled QEMU", goos: "darwin", cfg: VMConfig{GPU: GPUConfig{Venus: true}}, wantErr: true},
-		{name: "venus on macOS with custom QEMU", goos: "darwin", cfg: VMConfig{GPU: GPUConfig{Venus: true}, QemuBinary: "/opt/qemu/bin/qemu-system-aarch64"}},
+		{name: "venus off on macOS", host: VenusHost{GOOS: "darwin", MacOSMajor: 15, QemuBinary: oldBundle}},
+		{name: "venus on Linux", host: VenusHost{GOOS: "linux"}, cfg: VMConfig{GPU: venus}},
+		{name: "venus bundle on macOS 26", host: VenusHost{GOOS: "darwin", MacOSMajor: 26, QemuBinary: venusBundle}, cfg: VMConfig{GPU: venus}},
+		{name: "bundle without render server", host: VenusHost{GOOS: "darwin", MacOSMajor: 26, QemuBinary: oldBundle}, cfg: VMConfig{GPU: venus}, wantErr: ErrVenusUnsupportedHost},
+		{name: "venus bundle on macOS 15", host: VenusHost{GOOS: "darwin", MacOSMajor: 15, QemuBinary: venusBundle}, cfg: VMConfig{GPU: venus}, wantErr: ErrVenusNeedsMacOS26},
+		{name: "unresolved binary checks only the host", host: VenusHost{GOOS: "darwin", MacOSMajor: 26}, cfg: VMConfig{GPU: venus}},
+		{name: "custom QEMU skips the bundle check", host: VenusHost{GOOS: "darwin", MacOSMajor: 26, QemuBinary: oldBundle}, cfg: VMConfig{GPU: venus, QemuBinary: "/opt/qemu/bin/qemu-system-aarch64"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateVenusHost(tt.goos, &tt.cfg)
-			if tt.wantErr {
-				if !errors.Is(err, ErrVenusUnsupportedHost) {
-					t.Fatalf("ValidateVenusHost() = %v, want ErrVenusUnsupportedHost", err)
+			err := ValidateVenusHost(tt.host, &tt.cfg)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("ValidateVenusHost() = %v, want %v", err, tt.wantErr)
 				}
 				return
 			}
@@ -74,26 +98,33 @@ func TestSetVenusOnRequiresVirtio(t *testing.T) {
 	}
 }
 
-func TestSetVenusOnFollowsHost(t *testing.T) {
-	m := newTestManager(t)
-	saveVenusTestVM(t, m, GPUConfig{Mode: GPUVirtio})
+func TestSetVenusOnFollowsBundle(t *testing.T) {
+	for _, withServer := range []bool{false, true} {
+		m := newTestManager(t)
+		saveVenusTestVM(t, m, GPUConfig{Mode: GPUVirtio})
+		bin := fakeBundle(t, withServer)
+		prevQemu, prevMacOS := installedQemu, macOSMajor
+		installedQemu = func() string { return bin }
+		macOSMajor = func() int { return 26 }
+		t.Cleanup(func() { installedQemu, macOSMajor = prevQemu, prevMacOS })
 
-	err := m.SetVenus("desk", true)
-	if runtime.GOOS == "darwin" {
-		if !errors.Is(err, ErrVenusUnsupportedHost) {
-			t.Fatalf("SetVenus(true) on macOS = %v, want ErrVenusUnsupportedHost", err)
+		err := m.SetVenus("desk", true)
+		if runtime.GOOS == "darwin" && !withServer {
+			if !errors.Is(err, ErrVenusUnsupportedHost) {
+				t.Fatalf("SetVenus(true) on macOS without a render server = %v, want ErrVenusUnsupportedHost", err)
+			}
+			continue
 		}
-		return
-	}
-	if err != nil {
-		t.Fatalf("SetVenus(true): %v", err)
-	}
-	got, err := m.loadConfig("desk")
-	if err != nil {
-		t.Fatalf("reload config: %v", err)
-	}
-	if !got.GPU.Venus {
-		t.Errorf("GPU config = %+v, want venus on", got.GPU)
+		if err != nil {
+			t.Fatalf("SetVenus(true) with render server %v: %v", withServer, err)
+		}
+		got, err := m.loadConfig("desk")
+		if err != nil {
+			t.Fatalf("reload config: %v", err)
+		}
+		if !got.GPU.Venus {
+			t.Errorf("GPU config = %+v, want venus on", got.GPU)
+		}
 	}
 }
 

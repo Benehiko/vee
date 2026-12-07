@@ -179,22 +179,18 @@ toolchain fix-up notes still apply.
   (llvmpipe)** — the VM is fully usable but the desktop is not GPU-accelerated. A
   guest that reports an `llvmpipe` (not `virgl`) renderer is on this path.
 
-- **Venus/Vulkan does not work with the bundled QEMU.** The bundled
-  virglrenderer runs Venus in a separate render-server process that it reaches
-  over an `AF_UNIX` `SOCK_SEQPACKET` socket pair. macOS does not support that
-  socket type, so virglrenderer fails to start, QEMU drops every GPU command,
-  and the guest hangs at the firmware screen. vee therefore refuses
-  `--gpu-venus` on macOS hosts at create time and refuses to start an existing
-  VM that has `venus: true`. Turn it off with
-  `vee config <vm> --gpu-venus=false`; virgl OpenGL keeps working. A VM with
-  its own `qemu_binary` skips the check, for a QEMU whose virglrenderer runs
-  Venus in-process.
+- **Venus/Vulkan needs the Venus bundle and macOS 26.** Bundles from
+  `qemu-11.1.0-vee3` on ship the virglrenderer render server that runs Venus,
+  and vee wires it up on its own. An older bundle lacks it, so vee refuses
+  `--gpu-venus` at create time and refuses to start a VM with `venus: true`
+  instead of letting the guest hang at firmware. See [Vulkan (Venus) on macOS
+  hosts](venus-macos.md).
 
 ## GPU acceleration: what works per guest
 
 | Guest | Path | Status |
 |-------|------|--------|
-| **Linux (arm64)** | `gpu.mode: virtio` → `virtio-gpu-gl-pci` + `-display cocoa,gl=es` | ✅ OpenGL (virgl) stable; Vulkan (Venus) unsupported with the bundled QEMU |
+| **Linux (arm64)** | `gpu.mode: virtio` → `virtio-gpu-gl-pci` + `-display cocoa,gl=es` | ✅ OpenGL (virgl) stable; Vulkan (Venus) experimental, macOS 26+ ([details](venus-macos.md)) |
 | **macOS** | `vz` backend (Virtualization.framework) — see below | ✅ Metal-accelerated by the framework; QEMU's `apple-gfx`/`vmapple` path is unusable ([#50](https://github.com/Benehiko/vee/issues/50)) |
 | **Windows (arm64)** | 2D only (`ramfb`) + RDP | ❌ No virtio-gpu 3D driver exists for Windows; VFIO unavailable on macOS |
 
@@ -622,7 +618,7 @@ diagnostics.
 - Accelerated `gpu.mode: virtio` needs a virgl-capable QEMU; stock QEMU = software GL.
 - The **virgl-accelerated** vee-qemu bundle is still not buildable (QEMU 10.x vs
   the 2021-era macOS virglrenderer); see "Known limitations of the virgl bundle".
-- Venus/Vulkan is experimental. QEMU's `apple-gfx`/`vmapple` macOS-guest path is
+- Venus/Vulkan is experimental and needs macOS 26+ ([details](venus-macos.md)). QEMU's `apple-gfx`/`vmapple` macOS-guest path is
   unusable upstream — run macOS guests on the `vz` backend instead.
 - macOS guests: no snapshots, suspend/resume, virtiofs shares, `vee check` or
   `vee ports` yet; no SPICE/QMP-derived features (`vee monitor`, `vee qmp`,
