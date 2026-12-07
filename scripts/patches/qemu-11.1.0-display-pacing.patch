@@ -1,0 +1,58 @@
+macOS hosts: pace the virgl display at the screen's rate.
+
+Two changes, both macOS-motivated and harmless elsewhere:
+
+- hw/display/virtio-gpu-virgl.c: poll for completed fences every 1 ms
+  instead of every 10 ms. On hosts without eventfd, virglrenderer's GL
+  renderer (vrend) has no async fence callback, so this poll is the only
+  way a GL fence reaches the guest. A guest compositor frame waits on
+  several fences in turn, which capped the desktop near 25 frames per
+  second (and vsynced GL clients near 10). The timer runs only while
+  commands or fences are in flight.
+
+- ui/cocoa.m: refresh the window at the screen's maximumFramesPerSecond
+  instead of QEMU's 30 ms default, which held the host window to about
+  33 frames per second.
+
+diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+index f3a5676..98625f2 100644
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -1426,7 +1426,14 @@ static void virtio_gpu_fence_poll(void *opaque)
+     virgl_renderer_poll();
+     virtio_gpu_process_cmdq(g);
+     if (!QTAILQ_EMPTY(&g->cmdq) || !QTAILQ_EMPTY(&g->fenceq)) {
+-        timer_mod(gl->fence_poll, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 10);
++        /*
++         * Without async fence callbacks (vrend has none on hosts without
++         * eventfd, such as macOS) this poll is the only way a GL fence
++         * reaches the guest. A compositor frame waits on several fences in
++         * turn, so a 10 ms period caps the guest desktop near 25 frames per
++         * second. The timer runs only while work is in flight.
++         */
++        timer_mod(gl->fence_poll, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1);
+     }
+ }
+ 
+diff --git a/ui/cocoa.m b/ui/cocoa.m
+index 6be3a03..13a1718 100644
+--- a/ui/cocoa.m
++++ b/ui/cocoa.m
+@@ -2390,6 +2390,17 @@ static void cocoa_display_init(DisplayState *ds, DisplayOptions *opts)
+     // register vga output callbacks with the ops cocoa_display_init picked
+     // (GL or 2D)
+     qemu_console_register_listener(dcl.con, &dcl, dcl.ops);
++    /*
++     * Redraw at the screen's refresh rate. QEMU's 30 ms default caps the
++     * window at about 33 frames per second whatever the guest renders.
++     */
++    {
++        NSScreen *screen = [[cocoaView window] screen] ?: [NSScreen mainScreen];
++        NSInteger fps = [screen maximumFramesPerSecond];
++        if (fps > 0) {
++            qemu_console_listener_set_refresh(&dcl, MAX(1000 / fps, 1));
++        }
++    }
+     qemu_add_mouse_mode_change_notifier(&mouse_mode_change_notifier);
+     [cocoaView notifyMouseModeChange];
+     [cocoaView updateUIInfo];
