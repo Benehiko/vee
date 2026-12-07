@@ -52,6 +52,7 @@ type BaseMachine struct {
 	architecture string
 	binaryPath   string
 	accelerator  Accelerator
+	accelOpts    []string // extra -accel suboptions, e.g. "ipa-granule=4k"
 	cpu          *CPU
 	machineType  string
 	memory       string
@@ -153,6 +154,15 @@ func WithCPU(cpu *CPU) QemuOptions {
 func WithAccelerator(accel Accelerator) QemuOptions {
 	return func(q *BaseMachine) {
 		q.accelerator = accel
+	}
+}
+
+// WithAccelOption appends a suboption to -accel (e.g. "ipa-granule=4k" gives
+// -accel hvf,ipa-granule=4k). It applies to whichever accelerator the
+// machine ends up with.
+func WithAccelOption(opt string) QemuOptions {
+	return func(q *BaseMachine) {
+		q.accelOpts = append(q.accelOpts, opt)
 	}
 }
 
@@ -409,7 +419,7 @@ func (q *BaseMachine) Args() []string {
 		args = append(args, "-global", g)
 	}
 	if q.accelerator != "" {
-		args = append(args, "-accel", string(q.accelerator))
+		args = append(args, "-accel", strings.Join(append([]string{string(q.accelerator)}, q.accelOpts...), ","))
 	}
 	args = append(args, "-m", q.memory)
 

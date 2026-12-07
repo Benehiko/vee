@@ -27,6 +27,7 @@ import (
 	"github.com/Benehiko/vee/internal/mirror"
 	"github.com/Benehiko/vee/internal/platform"
 	"github.com/Benehiko/vee/internal/qemu"
+	"github.com/Benehiko/vee/internal/qemubin"
 	"github.com/Benehiko/vee/internal/sshkeys"
 	"github.com/Benehiko/vee/internal/templates"
 	"github.com/Benehiko/vee/internal/vm"
@@ -861,6 +862,14 @@ func validateHelios(cfg *vm.VMConfig, opts Opts) error {
 // host-specific validation from any host.
 var hostOS = platform.HostOS
 
+// macOSMajor and installedQemu report the macOS major version and the
+// installed managed QEMU binary ("" when missing or stale). Tests replace
+// them to pin the host and plant a bundle with or without Venus.
+var (
+	macOSMajor    = platform.MacOSMajorVersion
+	installedQemu = qemubin.InstalledBinPath
+)
+
 // validateGPUAccel rejects virtio-GPU acceleration settings that would be
 // silently ignored. gl_backend, venus and host_mem are only read on the
 // GPUVirtio path (the GL branch of the machine builder), so setting them on a
@@ -902,8 +911,8 @@ func validateGPUAccel(cfg *vm.VMConfig, opts Opts) error {
 	if opts.HostMem != "" && !cfg.GPU.Venus {
 		return fmt.Errorf("--gpu-hostmem sizes the Venus blob-resource window and is ignored without it — add --gpu-venus or drop --gpu-hostmem")
 	}
-	if err := vm.ValidateVenusHost(hostOS(), cfg); err != nil {
-		return fmt.Errorf("--gpu-venus: %w. Drop --gpu-venus (virgl OpenGL keeps working) or pass --qemu-binary with a QEMU whose virglrenderer runs Venus in-process", err)
+	if err := vm.ValidateVenusHost(vm.VenusHost{GOOS: hostOS(), MacOSMajor: macOSMajor(), QemuBinary: installedQemu()}, cfg); err != nil {
+		return fmt.Errorf("--gpu-venus: %w. Drop --gpu-venus (virgl OpenGL keeps working), update vee, or pass --qemu-binary with a QEMU whose virglrenderer runs Venus", err)
 	}
 	switch qemu.GLBackend(cfg.GPU.GLBackend) {
 	case "", qemu.GLBackendOn, qemu.GLBackendES, qemu.GLBackendCore:

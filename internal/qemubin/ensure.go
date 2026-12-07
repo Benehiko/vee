@@ -50,6 +50,24 @@ func BinPath() (string, error) {
 	return filepath.Join(home, ".vee", "bin", qemuBinaryName()), nil
 }
 
+// InstalledBinPath returns the managed QEMU binary's path when it is installed
+// at the pinned version, or "" when it is missing or stale (the next Ensure
+// replaces it). Checks that inspect the bundle before a start use it, so they
+// never judge a bundle that Ensure is about to upgrade.
+func InstalledBinPath() string {
+	binPath, err := BinPath()
+	if err != nil {
+		return ""
+	}
+	if b, err := os.ReadFile(binPath + ".version"); err != nil || string(b) != PinnedVersion { //nolint:gosec // marker path derived from UserHomeDir + fixed name, not user input
+		return ""
+	}
+	if _, err := os.Stat(binPath); err != nil {
+		return ""
+	}
+	return binPath
+}
+
 // Ensure checks whether the managed QEMU binary exists at ~/.vee/bin/ and
 // matches the pinned version marker. If not, it downloads, verifies, and
 // installs it. Returns the absolute path to the binary on success.

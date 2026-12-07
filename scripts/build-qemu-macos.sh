@@ -121,6 +121,52 @@ for f in angle libangle libepoxy-angle libepoxy virglrenderer; do
 done
 export PKG_CONFIG_PATH="$PKGS"
 
+# Venus on macOS needs a virglrenderer that runs its render server there.
+# Upstream (and the startergo tap) fail on macOS: the render-server socketpair
+# asks for SOCK_SEQPACKET, which macOS lacks, the worker jail requires an
+# O_NONBLOCK kqueue, which macOS rejects, and the swapchain path assumes the
+# host can export dma-bufs, which MoltenVK cannot. UTM's macos-next branch
+# fixes all three (stream sockets with framing, a blocking kqueue, emulated
+# dma-buf export over Metal heaps) and is what UTM itself ships, at the
+# commit below (UTM's patches/sources). Build it with UTM's options against
+# the bottled ANGLE and libepoxy, and link QEMU against it.
+#
+# Each Venus context runs in a render-server thread rather than a forked
+# child: a child forked without exec cannot reach macOS XPC services, so
+# MoltenVK fails to compile shaders ("Unable to reach MTLCompilerService").
+# VEE_VIRGL_UTM=0 keeps the startergo bottle (virgl GL only, no Venus).
+VIRGL_PREFIX=""
+if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
+  VIRGL_REF="${VEE_VIRGL_REF:-dd0652b13e589c4c124ea79123a3adcd85173f4f}"
+  echo "==> Building virglrenderer (utmapp/virglrenderer @ ${VIRGL_REF:0:12})"
+  brew install meson ninja || true
+  # virglrenderer's gallium build generates code with PyYAML.
+  if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+    PIP_REQUIRE_VIRTUALENV=false python3 -m pip install --user pyyaml >/dev/null 2>&1 ||
+      PIP_REQUIRE_VIRTUALENV=false python3 -m pip install --break-system-packages pyyaml >/dev/null 2>&1 ||
+      PIP_REQUIRE_VIRTUALENV=false python3 -m pip install --user --break-system-packages pyyaml >/dev/null 2>&1 ||
+      true
+  fi
+  python3 -c 'import yaml' || { echo "error: PyYAML unavailable for $(command -v python3); virglrenderer cannot configure" >&2; exit 1; }
+  VIRGL_SRC="$WORK/virglrenderer-src"
+  VIRGL_PREFIX="$WORK/virglrenderer-prefix"
+  rm -rf "$VIRGL_SRC" "$VIRGL_PREFIX"
+  git clone --filter=blob:none https://github.com/utmapp/virglrenderer.git "$VIRGL_SRC"
+  git -C "$VIRGL_SRC" checkout --quiet "$VIRGL_REF"
+  ANGLE_P="$(brew --prefix startergo/angle/angle)"
+  EPOXY_P="$(brew --prefix startergo/libepoxy/libepoxy)"
+  ( cd "$VIRGL_SRC" &&
+    meson setup build --prefix="$VIRGL_PREFIX" --libdir=lib --buildtype=release \
+      "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" "-Dobjc_args=-I$ANGLE_P/include" \
+      "--pkg-config-path=$ANGLE_P/lib/pkgconfig:$EPOXY_P/lib/pkgconfig" \
+      "-Ddrm-renderers=[]" -Dvenus=true -Dcheck-gl-errors=false \
+      -Drender-server-mode=process -Drender-server-worker=thread \
+      -Dtests=false -Dvideo=false -Dtracing=none &&
+    meson compile -C build &&
+    meson install -C build )
+  export PKG_CONFIG_PATH="$VIRGL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
+fi
+
 # QEMU's configure creates a Python venv (mkvenv) that needs "distlib" (and
 # importable meson/pycotap, else it tries a pip install that a restrictive
 # user pip.conf can veto) to build console-script wrappers. Newer runner
@@ -167,6 +213,46 @@ else
   echo "warning: no cocoa-GL patch for QEMU ${QEMU_VERSION}; the cocoa display will be 2D-only" >&2
 fi
 
+# Venus maps host-visible blobs into the guest. 4K-page guests place them at
+# 4K offsets, which macOS refuses for MAP_FIXED mmaps (16K pages) and which
+# HVF cannot map at its default 16K granule. This patch (Lucas Amaral's
+# qemu-devel series, rebased) falls back to a subregion for unaligned blobs,
+# adds -accel hvf,ipa-granule=4k for macOS 26+, and advertises
+# VIRTIO_GPU_F_BLOB_ALIGNMENT to guests that support it (Linux 7.2+).
+VENUS_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-venus-blob-alignment.patch"
+if [[ -f "$VENUS_PATCH" ]]; then
+  echo "==> Applying $(basename "$VENUS_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$VENUS_PATCH"
+  mkdir -p "$OUT"
+  cp "$VENUS_PATCH" "$OUT/"
+  VENUS_PATCHED=1
+fi
+
+# Display pacing: on macOS, vrend reports GL fences only through QEMU's fence
+# poll, whose 10 ms period caps the guest desktop near 25 fps, and the cocoa
+# window redraws every 30 ms. This patch polls every 1 ms while work is in
+# flight and redraws at the screen's refresh rate.
+PACING_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-display-pacing.patch"
+if [[ -f "$PACING_PATCH" ]]; then
+  echo "==> Applying $(basename "$PACING_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$PACING_PATCH"
+  mkdir -p "$OUT"
+  cp "$PACING_PATCH" "$OUT/"
+  PACING_PATCHED=1
+fi
+
+# App Nap coalesces the timers of a background app, so once the QEMU window
+# is hidden the guest's timer interrupts arrive tens to hundreds of
+# milliseconds late. This patch opts the process out for its lifetime.
+NOAPPNAP_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch"
+if [[ -f "$NOAPPNAP_PATCH" ]]; then
+  echo "==> Applying $(basename "$NOAPPNAP_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$NOAPPNAP_PATCH"
+  mkdir -p "$OUT"
+  cp "$NOAPPNAP_PATCH" "$OUT/"
+  NOAPPNAP_PATCHED=1
+fi
+
 # ui/egl-helpers.c passes an EGLNativeDisplayType straight to
 # eglGetPlatformDisplayEXT, whose prototype takes void*. Mesa's eglplatform.h
 # defines the native type as a pointer, so upstream never notices; ANGLE's
@@ -209,6 +295,11 @@ for f in angle libangle libepoxy-angle libepoxy virglrenderer; do
   CPATH="${CPATH:+$CPATH:}$p/include"
   LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$p/lib"
 done
+if [[ -n "$VIRGL_PREFIX" ]]; then
+  GLFLAGS="--extra-cflags=-I$VIRGL_PREFIX/include --extra-ldflags=-L$VIRGL_PREFIX/lib $GLFLAGS"
+  CPATH="$VIRGL_PREFIX/include:$CPATH"
+  LIBRARY_PATH="$VIRGL_PREFIX/lib:$LIBRARY_PATH"
+fi
 export CPATH LIBRARY_PATH
 # Only enable the GL/virgl stack when accelerated virglrenderer is available.
 # Without it (GL_ACCEL=0) build a plain HVF QEMU — enabling virglrenderer with no
@@ -256,6 +347,7 @@ for fw in edk2-aarch64-code edk2-arm-vars; do
   fi
 done
 
+echo "==> qemu-system-aarch64 links virglrenderer from: $(otool -L "$BUNDLE/bin/qemu-system-aarch64" | grep -o '[^ ]*virglrenderer[^ ]*' || echo none)"
 echo "==> Bundling dylibs (dylibbundler) and fixing rpaths"
 dylibbundler --overwrite-files --bundle-deps --create-dir \
   --fix-file "$BUNDLE/bin/qemu-system-aarch64" \
@@ -270,11 +362,58 @@ if [[ -n "$ANGLE" && -f "$ANGLE/lib/libEGL.dylib" ]]; then
   cp "$ANGLE/lib/libEGL.dylib" "$ANGLE/lib/libGLESv2.dylib" "$BUNDLE/lib/"
 fi
 
+# Venus runs in virgl_render_server, which virglrenderer spawns on the first
+# Venus context. Its compiled-in path points into the build machine's Homebrew
+# cellar, so ship it in libexec/ and have vee pass RENDER_SERVER_EXEC_PATH.
+VIRGL="${VIRGL_PREFIX:-$(brew --prefix startergo/virglrenderer/virglrenderer 2>/dev/null || true)}"
+if [[ -n "$VIRGL" && -x "$VIRGL/libexec/virgl_render_server" ]]; then
+  mkdir -p "$BUNDLE/libexec"
+  cp "$VIRGL/libexec/virgl_render_server" "$BUNDLE/libexec/"
+  chmod u+w "$BUNDLE/libexec/virgl_render_server"
+  dylibbundler --overwrite-files --bundle-deps \
+    --fix-file "$BUNDLE/libexec/virgl_render_server" \
+    --dest-dir "$BUNDLE/lib" \
+    --install-path "@loader_path/../lib"
+  echo "==> virgl_render_server links:"
+  otool -L "$BUNDLE/libexec/virgl_render_server"
+  echo "==> Vulkan names virglrenderer may dlopen:"
+  strings "$BUNDLE/lib/libvirglrenderer.1.dylib" | grep -iE 'vulkan|moltenvk' | grep -iE '\.dylib|\.so' || true
+else
+  echo "warning: no virgl_render_server in the virglrenderer keg; Venus will not work" >&2
+fi
+
 # MoltenVK for Venus/Vulkan: copy the dylib + an ICD manifest the guest-facing
 # host Vulkan loader can find relative to the bundle.
-MVK="$(brew --prefix molten-vk 2>/dev/null || true)"
-if [[ -n "$MVK" && -f "$MVK/lib/libMoltenVK.dylib" ]]; then
-  cp "$MVK/lib/libMoltenVK.dylib" "$BUNDLE/lib/"
+#
+# Venus only offers guests VK_KHR_swapchain when the host driver imports
+# sync-file semaphores (an fd of -1 meaning "already signaled"). Upstream
+# MoltenVK has no VK_KHR_external_semaphore_fd; UTM's fork implements that
+# import, dma-buf image import, geometry shaders and transform feedback
+# (which DXVK needs). Build the fork at a pinned commit;
+# VEE_MOLTENVK_UTM=0 ships Homebrew's molten-vk instead.
+MVK_DYLIB=""
+if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
+  MVK_REF="${VEE_MOLTENVK_REF:-b5680e33d7dca891667adea0b4c35ffe905d1a66}"
+  echo "==> Building MoltenVK (utmapp/MoltenVK @ ${MVK_REF:0:12})"
+  MVK_SRC="$WORK/moltenvk"
+  rm -rf "$MVK_SRC"
+  git clone --filter=blob:none https://github.com/utmapp/MoltenVK.git "$MVK_SRC"
+  git -C "$MVK_SRC" checkout --quiet "$MVK_REF"
+  ( cd "$MVK_SRC" && ./fetchDependencies --macos && make macos )
+  MVK_DYLIB="$MVK_SRC/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+  [[ -f "$MVK_DYLIB" ]] || MVK_DYLIB="$MVK_SRC/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+  [[ -f "$MVK_DYLIB" ]] || { echo "error: MoltenVK build produced no libMoltenVK.dylib" >&2; exit 1; }
+else
+  MVK="$(brew --prefix molten-vk 2>/dev/null || true)"
+  [[ -n "$MVK" && -f "$MVK/lib/libMoltenVK.dylib" ]] && MVK_DYLIB="$MVK/lib/libMoltenVK.dylib"
+fi
+if [[ -n "$MVK_DYLIB" ]]; then
+  cp "$MVK_DYLIB" "$BUNDLE/lib/libMoltenVK.dylib"
+  install_name_tool -id "@rpath/libMoltenVK.dylib" "$BUNDLE/lib/libMoltenVK.dylib" 2>/dev/null || true
+  # virgl_render_server dlopens the Vulkan loader by name (libvulkan.1.dylib).
+  # vee ships no loader; MoltenVK exports the same entry points, so point the
+  # loader name at it.
+  ln -sf libMoltenVK.dylib "$BUNDLE/lib/libvulkan.1.dylib"
   mkdir -p "$BUNDLE/share/vulkan/icd.d"
   cat > "$BUNDLE/share/vulkan/icd.d/MoltenVK_icd.json" <<'JSON'
 { "file_format_version": "1.0.0", "ICD": { "library_path": "../../../lib/libMoltenVK.dylib", "api_version": "1.2.0" } }
@@ -285,6 +424,9 @@ echo "==> Code signing (ad-hoc) with hypervisor entitlement"
 ENTITLEMENTS="$REPO_ROOT/internal/qemubin/qemu-entitlements.plist"
 # Sign dylibs first, then the main binary last (so its signature stays valid).
 find "$BUNDLE/lib" -name '*.dylib' -exec codesign --force --sign - --timestamp=none {} \;
+if [[ -f "$BUNDLE/libexec/virgl_render_server" ]]; then
+  codesign --force --sign - --timestamp=none "$BUNDLE/libexec/virgl_render_server"
+fi
 codesign --force --sign - --entitlements "$ENTITLEMENTS" --timestamp=none \
   "$BUNDLE/bin/qemu-system-aarch64"
 codesign --verify --verbose "$BUNDLE/bin/qemu-system-aarch64"
@@ -296,7 +438,7 @@ echo "==> Writing GPLv2 compliance files (COPYING + SOURCE.txt)"
 # carries exactly one source modification (the egl-helpers.c cast above) —
 # recorded in QEMU_PATCHES so SOURCE.txt discloses it, and published as a
 # patch-file asset (see PATCH_FILE above) on the release page.
-QEMU_PATCHES="one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
+QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }${NOAPPNAP_PATCHED:+the App Nap opt-out patch (qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
 RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
   bash "$SCRIPT_DIR/qemu-bundle-license.sh" "$BUNDLE" "$WORK/qemu-${QEMU_VERSION}" "$QEMU_VERSION" \
     --target-list=aarch64-softmmu --enable-cocoa --enable-opengl --enable-virglrenderer \
@@ -304,7 +446,7 @@ RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
 
 echo "==> Packaging $ASSET.tar.gz"
 mkdir -p "$OUT"
-( cd "$BUNDLE" && tar czf "$OUT/$ASSET.tar.gz" bin lib share )
+( cd "$BUNDLE" && tar czf "$OUT/$ASSET.tar.gz" bin lib share $([[ -d libexec ]] && echo libexec) )
 ( cd "$OUT" && shasum -a 256 "$ASSET.tar.gz" | tee "$ASSET.tar.gz.sha256" )
 
 # INSTALL_LOCAL=1 drops the freshly built bundle straight into ~/.vee so vee

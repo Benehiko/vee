@@ -2,13 +2,43 @@
 
 package qemu
 
-import "go.uber.org/zap"
+import (
+	"os"
+	"path/filepath"
 
-// qemuEnv returns nil so the QEMU child inherits the parent environment. On
-// macOS the vee-qemu bundle carries its own dylibs and the loader finds them via
-// the binary's install paths; no LD_LIBRARY_PATH augmentation is needed (that is
-// a Linux-only fix for the libaio soname transition — see issue #40).
-func qemuEnv(_ string) []string { return nil }
+	"go.uber.org/zap"
+)
+
+// dyldDefaultFallback is dyld's built-in DYLD_FALLBACK_LIBRARY_PATH. Setting
+// the variable replaces it, so vee appends it after the bundle's lib dir.
+const dyldDefaultFallback = "/usr/local/lib:/usr/lib"
+
+// qemuEnv returns the environment for the QEMU child process. The vee-qemu
+// bundle carries its own dylibs and QEMU finds them through its install
+// paths, so most bundles inherit the parent environment unchanged (nil).
+//
+// A bundle that ships the virglrenderer render server needs two additions
+// for Venus. virglrenderer looks for the server at the path it was built
+// with, which does not exist outside the build machine, so
+// RENDER_SERVER_EXEC_PATH points it at the bundled copy. The server then
+// dlopens the Vulkan loader by leaf name (libvulkan.1.dylib), which dyld
+// resolves only through DYLD_FALLBACK_LIBRARY_PATH; the bundle links that
+// name to MoltenVK in its lib dir. Values the user already set win.
+func qemuEnv(binary string) []string {
+	server := RenderServerPath(binary)
+	if server == "" {
+		return nil
+	}
+	env := os.Environ()
+	if os.Getenv("RENDER_SERVER_EXEC_PATH") == "" {
+		env = append(env, "RENDER_SERVER_EXEC_PATH="+server)
+	}
+	if os.Getenv("DYLD_FALLBACK_LIBRARY_PATH") == "" {
+		lib := filepath.Join(filepath.Dir(filepath.Dir(binary)), "lib")
+		env = append(env, "DYLD_FALLBACK_LIBRARY_PATH="+lib+":"+dyldDefaultFallback)
+	}
+	return env
+}
 
 // applyVFIOLimits is a no-op on macOS. VFIO PCI passthrough is a Linux kernel
 // feature with no Hypervisor.framework equivalent, so no guest RAM is ever

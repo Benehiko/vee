@@ -2075,7 +2075,11 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 			// Refuse Venus where the bundled virglrenderer cannot run it,
 			// rather than launch a guest that hangs at firmware. This also
 			// catches configs that predate the create-time check.
-			if err := ValidateVenusHost(platform.HostOS(), cfg); err != nil {
+			qemuBinary := cfg.QemuBinary
+			if qemuBinary == "" {
+				qemuBinary = m.provider.Config().QemuBinaryPath
+			}
+			if err := ValidateVenusHost(CurrentVenusHost(qemuBinary), cfg); err != nil {
 				return nil, nil, fmt.Errorf("VM %q: %w. Turn Venus off with: vee config %s --gpu-venus=false (virgl OpenGL keeps working)", cfg.Name, err, cfg.Name)
 			}
 			dev := qemu.VirtioGPUDevice(arch, true, cfg.GPU.Venus, cfg.GPU.HostMem) + ",edid=on,xres=1920,yres=1080"
@@ -2085,6 +2089,15 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 				m.provider.Logger().Info("virtio-gpu GL enabled — accelerated only with a virglrenderer-capable QEMU (vee-qemu, UTM, or a qemu-virgl tap); stock/Homebrew QEMU renders in software",
 					zap.String("vm", cfg.Name),
 					zap.String("device", dev))
+			}
+			if cfg.GPU.Venus && platform.IsMacOS() && qemu.RenderServerPath(qemuBinary) != "" {
+				// Venus maps host-visible blobs into the guest at offsets the
+				// guest picks with its own (4K) page size. HVF maps at the
+				// host's 16K granule by default and drops anything finer, so
+				// ask for a 4K IPA granule (macOS 26+). Only vee-qemu's Venus
+				// bundle, recognized by its render server, has the option;
+				// another QEMU would refuse to start on it.
+				opts = append(opts, qemu.WithAccelOption("ipa-granule=4k"))
 			}
 			if cfg.GPU.Venus {
 				m.provider.Logger().Warn("Venus (Vulkan-over-virtio) is experimental; desktop Vulkan compositing is unreliable — prefer virgl OpenGL for the desktop",
