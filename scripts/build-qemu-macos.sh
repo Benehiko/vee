@@ -392,9 +392,32 @@ fi
 
 # MoltenVK for Venus/Vulkan: copy the dylib + an ICD manifest the guest-facing
 # host Vulkan loader can find relative to the bundle.
-MVK="$(brew --prefix molten-vk 2>/dev/null || true)"
-if [[ -n "$MVK" && -f "$MVK/lib/libMoltenVK.dylib" ]]; then
-  cp "$MVK/lib/libMoltenVK.dylib" "$BUNDLE/lib/"
+#
+# Venus only offers guests VK_KHR_swapchain when the host driver imports
+# sync-file semaphores (an fd of -1 meaning "already signaled"). Upstream
+# MoltenVK has no VK_KHR_external_semaphore_fd; UTM's fork implements that
+# import, dma-buf image import, geometry shaders and transform feedback
+# (which DXVK needs). Build the fork at a pinned commit;
+# VEE_MOLTENVK_UTM=0 ships Homebrew's molten-vk instead.
+MVK_DYLIB=""
+if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
+  MVK_REF="${VEE_MOLTENVK_REF:-b5680e33d7dca891667adea0b4c35ffe905d1a66}"
+  echo "==> Building MoltenVK (utmapp/MoltenVK @ ${MVK_REF:0:12})"
+  MVK_SRC="$WORK/moltenvk"
+  rm -rf "$MVK_SRC"
+  git clone --filter=blob:none https://github.com/utmapp/MoltenVK.git "$MVK_SRC"
+  git -C "$MVK_SRC" checkout --quiet "$MVK_REF"
+  ( cd "$MVK_SRC" && ./fetchDependencies --macos && make macos )
+  MVK_DYLIB="$MVK_SRC/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+  [[ -f "$MVK_DYLIB" ]] || MVK_DYLIB="$MVK_SRC/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+  [[ -f "$MVK_DYLIB" ]] || { echo "error: MoltenVK build produced no libMoltenVK.dylib" >&2; exit 1; }
+else
+  MVK="$(brew --prefix molten-vk 2>/dev/null || true)"
+  [[ -n "$MVK" && -f "$MVK/lib/libMoltenVK.dylib" ]] && MVK_DYLIB="$MVK/lib/libMoltenVK.dylib"
+fi
+if [[ -n "$MVK_DYLIB" ]]; then
+  cp "$MVK_DYLIB" "$BUNDLE/lib/libMoltenVK.dylib"
+  install_name_tool -id "@rpath/libMoltenVK.dylib" "$BUNDLE/lib/libMoltenVK.dylib" 2>/dev/null || true
   # virgl_render_server dlopens the Vulkan loader by name (libvulkan.1.dylib).
   # vee ships no loader; MoltenVK exports the same entry points, so point the
   # loader name at it.
