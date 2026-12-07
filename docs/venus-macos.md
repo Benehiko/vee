@@ -69,22 +69,35 @@ with a render server; otherwise vee leaves it alone.
 | virglrenderer | [utmapp/virglrenderer](https://github.com/utmapp/virglrenderer) `macos-next`, built with `-Dvenus=true -Drender-server-worker=thread` | Talks to the render server over a stream socket (macOS has no `AF_UNIX` `SOCK_SEQPACKET`), keeps kqueue descriptors blocking, emulates dma-buf export, and runs each Venus context in a thread so MoltenVK can reach Metal's shader compiler service |
 | MoltenVK | [utmapp/MoltenVK](https://github.com/utmapp/MoltenVK) | Imports sync-file semaphores, which Venus needs to expose `VK_KHR_swapchain`, and adds geometry shaders and transform feedback |
 | QEMU | 11.1.0 plus `scripts/patches/qemu-11.1.0-venus-blob-alignment.patch` | Maps Venus blobs whose offsets are not host-page aligned, and adds the HVF `ipa-granule` option |
+| QEMU | `scripts/patches/qemu-11.1.0-display-pacing.patch` | Polls for completed GL fences every 1 ms instead of 10 ms (macOS has no eventfd, so this poll is the only way a GL fence reaches the guest), and redraws the window at the screen's refresh rate |
+| QEMU | `scripts/patches/qemu-11.1.0-cocoa-no-app-nap.patch` | Keeps App Nap from coalescing QEMU's timers once the window is in the background, which otherwise delays guest timer interrupts by up to 200 ms |
 
 The QEMU patch is a rebase of Lucas Amaral's series posted to qemu-devel in
 March 2026. Both forks are pinned to the commits UTM ships.
 
 ## Known limitations
 
-- **Presentation is slow.** `vkcube` with vsync (FIFO) reaches about 20 fps
-  instead of the display rate, so presenting frames through the GNOME
-  compositor costs more than rendering them: without vsync, `vkcube` renders
-  more than 2,000 frames per second.
-- **No immediate present mode.** `vkcube --present_mode 0` renders but exits
-  with an error.
+- **Native Wayland Vulkan windows can stall.** A Vulkan client that talks
+  to GNOME directly over Wayland (`vkcube --wsi wayland`) sometimes never
+  reaches the screen: GNOME keeps the window off every output and paces it
+  at a few frames per second. The same client through Xwayland
+  (`vkcube --wsi xcb`) runs at the display's refresh rate, and Proton
+  games use Xwayland by default.
+- **No immediate present mode on Wayland.** Mesa's Wayland driver offers
+  FIFO and mailbox only, so `vkcube --present_mode 0` exits with an error.
 - **x86 programs under FEX** need the x86-64 Mesa Venus driver inside FEX's
   x86 root filesystem; the aarch64 driver serves native programs only.
 - **Proton games** need DXVK or vkd3d-proton on top of Venus. Treat each game
   as untested until it runs.
+
+## Frame rate
+
+With the bundle's pacing and App Nap patches, a Fedora 42 guest presents at
+the display's refresh rate (120 Hz in vee's default mode) whether or not its
+window is in front: `vkcube --wsi xcb` reaches 110 to 119 frames per second
+and `glxgears` 120. When measuring, close GNOME's Activities overview first;
+GNOME opens it at login, and windows inside it receive frames at a few
+per second.
 
 ## Troubleshooting
 
