@@ -416,6 +416,17 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   rm -rf "$MVK_SRC"
   git clone --filter=blob:none https://github.com/utmapp/MoltenVK.git "$MVK_SRC"
   git -C "$MVK_SRC" checkout --quiet "$MVK_REF"
+  # With a residency set, MoltenVK released a destroyed resource and dropped it
+  # from the set at once, so GPU work whose descriptors still referenced it
+  # aborted with an Invalid Resource error (vkd3d-proton leaves such stale
+  # descriptors). The patch defers both until earlier command buffers complete.
+  MVK_PATCH="$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch"
+  if [[ -f "$MVK_PATCH" ]]; then
+    echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
+    patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
+    mkdir -p "$OUT"
+    cp "$MVK_PATCH" "$OUT/"
+  fi
   # UTM's SPIRV-Cross fork emits invalid MSL for robust loads of structs and
   # bounds-checks buffer-device-address accesses; patch it before
   # fetchDependencies builds it into MoltenVK (via --spirv-cross-root; the

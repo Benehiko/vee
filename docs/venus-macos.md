@@ -73,6 +73,7 @@ with a render server; otherwise vee leaves it alone.
 | QEMU | `scripts/patches/qemu-11.1.0-cocoa-no-app-nap.patch` | Keeps App Nap from coalescing QEMU's timers once the window is in the background, which otherwise delays guest timer interrupts by up to 200 ms |
 | QEMU | `scripts/patches/qemu-11.1.0-hvf-blob-subregion.patch` | Maps Venus blobs into guest memory as subregions under HVF; a blob mapped in place with `MAP_FIXED` stays invisible to an HVF guest |
 | SPIRV-Cross | [utmapp/SPIRV-Cross](https://github.com/utmapp/SPIRV-Cross) at the revision MoltenVK pins, plus `scripts/patches/spirv-cross-utm-msl-robust-access.patch` | Fixes MSL that Metal rejects when robust buffer access is on: struct zero values, bounds checks on buffer device addresses and descriptor arrays, and a few casts |
+| MoltenVK | `scripts/patches/moltenvk-utm-deferred-release.patch` | Keeps a destroyed buffer, image, view, sampler or heap alive, and in the residency set, until the command buffers created before its destruction complete; vkd3d-proton leaves such resources in descriptors, and Metal aborts GPU work that references a resource outside the residency set |
 
 The QEMU patch is a rebase of Lucas Amaral's series posted to qemu-devel in
 March 2026. Both forks are pinned to the commits UTM ships.
