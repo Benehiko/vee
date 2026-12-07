@@ -121,25 +121,24 @@ for f in angle libangle libepoxy-angle libepoxy virglrenderer; do
 done
 export PKG_CONFIG_PATH="$PKGS"
 
-# Venus on macOS: virglrenderer runs Venus in a separate render-server process
-# and talks to it over an AF_UNIX socketpair. Upstream asks for SOCK_SEQPACKET,
-# which macOS does not implement (socketpair fails with EPROTONOSUPPORT). The
-# tap's macOS patches already carry stream-framing code for sockets without
-# packet boundaries, but their __APPLE__ branch still requests SOCK_SEQPACKET,
-# so the framing never runs and Venus cannot start.
+# Venus on macOS needs a virglrenderer that runs its render server there.
+# Upstream (and the startergo tap) fail on macOS: the render-server socketpair
+# asks for SOCK_SEQPACKET, which macOS lacks, the worker jail requires an
+# O_NONBLOCK kqueue, which macOS rejects, and the swapchain path assumes the
+# host can export dma-bufs, which MoltenVK cannot. UTM's macos-next branch
+# fixes all three (stream sockets with framing, a blocking kqueue, emulated
+# dma-buf export over Metal heaps) and is what UTM itself ships, at the
+# commit below (UTM's patches/sources). Build it with UTM's options against
+# the bottled ANGLE and libepoxy, and link QEMU against it.
 #
-# Homebrew refuses to build the tap formula from source, so build it the way
-# the formula does: the same upstream release, the formula's patch list in
-# order, the same meson options, against the bottled ANGLE and libepoxy. The
-# only difference is the __APPLE__ branch flipped to SOCK_STREAM. QEMU then
-# links against this build. VEE_VENUS_STREAM_SOCKET=0 keeps the bottle.
-#
-# The render server also runs each Venus context in a thread instead of a
-# forked child: a child forked without exec cannot reach macOS XPC services,
-# so MoltenVK fails to compile shaders ("Unable to reach MTLCompilerService").
+# Each Venus context runs in a render-server thread rather than a forked
+# child: a child forked without exec cannot reach macOS XPC services, so
+# MoltenVK fails to compile shaders ("Unable to reach MTLCompilerService").
+# VEE_VIRGL_UTM=0 keeps the startergo bottle (virgl GL only, no Venus).
 VIRGL_PREFIX=""
-if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
-  echo "==> Building virglrenderer with SOCK_STREAM render-server sockets"
+if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
+  VIRGL_REF="${VEE_VIRGL_REF:-dd0652b13e589c4c124ea79123a3adcd85173f4f}"
+  echo "==> Building virglrenderer (utmapp/virglrenderer @ ${VIRGL_REF:0:12})"
   brew install meson ninja || true
   # virglrenderer's gallium build generates code with PyYAML.
   if ! python3 -c 'import yaml' >/dev/null 2>&1; then
@@ -149,51 +148,19 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VENUS_STREAM_SOCKET:-1}" == "1" ]]; then
       true
   fi
   python3 -c 'import yaml' || { echo "error: PyYAML unavailable for $(command -v python3); virglrenderer cannot configure" >&2; exit 1; }
-  VIRGL_TAP_DIR="$(brew --repository)/Library/Taps/startergo/homebrew-virglrenderer"
-  VIRGL_FORMULA="$VIRGL_TAP_DIR/Formula/virglrenderer.rb"
   VIRGL_SRC="$WORK/virglrenderer-src"
   VIRGL_PREFIX="$WORK/virglrenderer-prefix"
   rm -rf "$VIRGL_SRC" "$VIRGL_PREFIX"
-  mkdir -p "$VIRGL_SRC"
-  upstream_url="$(sed -n 's/.*upstream_url = "\(.*\)"/\1/p' "$VIRGL_FORMULA" | head -n 1)"
-  [[ -n "$upstream_url" ]] || { echo "error: no upstream_url in $VIRGL_FORMULA; the tap changed, update this step" >&2; exit 1; }
-  curl -fsSL "$upstream_url" | tar xz -C "$VIRGL_SRC" --strip-components=1
-  patch_list="$(sed -n '/patches = \[/,/\]/p' "$VIRGL_FORMULA" | grep -o '"[^"]*\.patch"' | tr -d '"')"
-  [[ -n "$patch_list" ]] || { echo "error: no patch list in $VIRGL_FORMULA; the tap changed, update this step" >&2; exit 1; }
-  sites=0
-  for pname in $patch_list; do
-    pf="$WORK/$pname"
-    cp "$VIRGL_TAP_DIR/patches/$pname" "$pf"
-    c=$(perl -0777 -ne '$c = () = /^\+#ifdef __APPLE__\n\+   int type = SOCK_SEQPACKET;/mg; print $c' "$pf")
-    if [[ "$c" -gt 0 ]]; then
-      perl -0777 -pi -e 's/^(\+#ifdef __APPLE__\n\+   int type = )SOCK_SEQPACKET;/${1}SOCK_STREAM;/mg' "$pf"
-      echo "    $pname: $c socket site(s) set to SOCK_STREAM"
-      sites=$((sites + c))
-    fi
-    ( cd "$VIRGL_SRC" && patch -p1 --batch --silent -i "$pf" ) ||
-      { echo "error: $pname did not apply to $(basename "$upstream_url")" >&2; exit 1; }
-  done
-  if [[ "$sites" -eq 0 ]]; then
-    echo "error: no __APPLE__ SOCK_SEQPACKET site in the virglrenderer tap patches; the tap changed, update this step" >&2
-    exit 1
-  fi
-  # The tap's macOS port watches SIGCHLD through a kqueue and then insists on
-  # O_NONBLOCK for it, but macOS rejects O_NONBLOCK on kqueue descriptors, so
-  # every worker jail fails to start ("failed to set kqueue non-blocking").
-  # The drain already polls the kqueue with a zero timeout, so keep the
-  # descriptor blocking.
-  if ! perl -0777 -pi -e 's/if \(flags == -1 \|\| fcntl\(kq, F_SETFL, flags \| O_NONBLOCK\) == -1\) \{\n(\s*)render_log\("failed to set kqueue non-blocking"\);/if (flags == -1) {\n${1}render_log("failed to query kqueue flags");/ or exit 1' "$VIRGL_SRC/server/render_worker.c"; then
-    echo "error: kqueue O_NONBLOCK site not found in server/render_worker.c; the tap changed, update this step" >&2
-    exit 1
-  fi
-  echo "    server/render_worker.c: kqueue left blocking"
+  git clone --filter=blob:none https://github.com/utmapp/virglrenderer.git "$VIRGL_SRC"
+  git -C "$VIRGL_SRC" checkout --quiet "$VIRGL_REF"
   ANGLE_P="$(brew --prefix startergo/angle/angle)"
   EPOXY_P="$(brew --prefix startergo/libepoxy/libepoxy)"
   ( cd "$VIRGL_SRC" &&
     meson setup build --prefix="$VIRGL_PREFIX" --libdir=lib --buildtype=release \
-      "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" \
+      "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" "-Dobjc_args=-I$ANGLE_P/include" \
       "--pkg-config-path=$ANGLE_P/lib/pkgconfig:$EPOXY_P/lib/pkgconfig" \
-      "-Ddrm-renderers=[]" -Dvenus=true -Drender-server-worker=thread \
+      "-Ddrm-renderers=[]" -Dvenus=true -Dcheck-gl-errors=false \
+      -Drender-server-mode=process -Drender-server-worker=thread \
       -Dtests=false -Dvideo=false -Dtracing=none &&
     meson compile -C build &&
     meson install -C build )
