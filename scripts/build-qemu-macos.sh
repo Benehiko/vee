@@ -131,9 +131,13 @@ export PKG_CONFIG_PATH="$PKGS"
 # commit below (UTM's patches/sources). Build it with UTM's options against
 # the bottled ANGLE and libepoxy, and link QEMU against it.
 #
-# Each Venus context runs in a render-server thread rather than a forked
-# child: a child forked without exec cannot reach macOS XPC services, so
-# MoltenVK fails to compile shaders ("Unable to reach MTLCompilerService").
+# Each Venus context runs in its own worker process. On macOS, macos-next
+# posix_spawns the worker (fork and exec), so it can reach XPC services such
+# as MTLCompilerService; a child forked without exec cannot. Thread workers
+# share one process, one context list keyed by context ID and one global
+# renderer lock across every context, and break under the context churn Wine
+# and Steam cause: a context ID reused before the old context is gone routes
+# commands into the dead context, and one blocking submit stalls all others.
 # VEE_VIRGL_UTM=0 keeps the startergo bottle (virgl GL only, no Venus).
 VIRGL_PREFIX=""
 if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
@@ -160,7 +164,7 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
       "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" "-Dobjc_args=-I$ANGLE_P/include" \
       "--pkg-config-path=$ANGLE_P/lib/pkgconfig:$EPOXY_P/lib/pkgconfig" \
       "-Ddrm-renderers=[]" -Dvenus=true -Dcheck-gl-errors=false \
-      -Drender-server-mode=process -Drender-server-worker=thread \
+      -Drender-server-mode=process -Drender-server-worker=process \
       -Dtests=false -Dvideo=false -Dtracing=none &&
     meson compile -C build &&
     meson install -C build )

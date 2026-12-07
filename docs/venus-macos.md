@@ -66,7 +66,7 @@ with a render server; otherwise vee leaves it alone.
 
 | Component | Source | Why |
 |-----------|--------|-----|
-| virglrenderer | [utmapp/virglrenderer](https://github.com/utmapp/virglrenderer) `macos-next`, built with `-Dvenus=true -Drender-server-worker=thread` | Talks to the render server over a stream socket (macOS has no `AF_UNIX` `SOCK_SEQPACKET`), keeps kqueue descriptors blocking, emulates dma-buf export, and runs each Venus context in a thread so MoltenVK can reach Metal's shader compiler service |
+| virglrenderer | [utmapp/virglrenderer](https://github.com/utmapp/virglrenderer) `macos-next`, built with `-Dvenus=true -Drender-server-worker=process` | Talks to the render server over a stream socket (macOS has no `AF_UNIX` `SOCK_SEQPACKET`), keeps kqueue descriptors blocking, emulates dma-buf export, and spawns a fresh worker process for each Venus context (fork and exec), which keeps contexts isolated and lets MoltenVK reach Metal's shader compiler service |
 | MoltenVK | [utmapp/MoltenVK](https://github.com/utmapp/MoltenVK) | Imports sync-file semaphores, which Venus needs to expose `VK_KHR_swapchain`, and adds geometry shaders and transform feedback |
 | QEMU | 11.1.0 plus `scripts/patches/qemu-11.1.0-venus-blob-alignment.patch` | Maps Venus blobs whose offsets are not host-page aligned, and adds the HVF `ipa-granule` option |
 | QEMU | `scripts/patches/qemu-11.1.0-display-pacing.patch` | Polls for completed GL fences every 1 ms instead of 10 ms (macOS has no eventfd, so this poll is the only way a GL fence reaches the guest), and redraws the window at the screen's refresh rate |
@@ -104,7 +104,7 @@ per second.
 - `~/.vee/vms/<vm>/qemu.log` holds QEMU's and the render server's output.
   `failed to map(fixed) virgl resource: Invalid argument` means QEMU ran
   without `ipa-granule=4k`; `Unable to reach MTLCompilerService` means the
-  render server forked its workers instead of running them in threads.
+  render server forked its workers without exec (an upstream virglrenderer build rather than UTM's).
 - `vulkaninfo` without a Venus device but with `llvmpipe` means the guest fell
   back to software Vulkan: check that `gpu.venus` is on and the VM was
   restarted after turning it on.
