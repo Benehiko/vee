@@ -241,6 +241,18 @@ if [[ -f "$PACING_PATCH" ]]; then
   PACING_PATCHED=1
 fi
 
+# App Nap coalesces the timers of a background app, so once the QEMU window
+# is hidden the guest's timer interrupts arrive tens to hundreds of
+# milliseconds late. This patch opts the process out for its lifetime.
+NOAPPNAP_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch"
+if [[ -f "$NOAPPNAP_PATCH" ]]; then
+  echo "==> Applying $(basename "$NOAPPNAP_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$NOAPPNAP_PATCH"
+  mkdir -p "$OUT"
+  cp "$NOAPPNAP_PATCH" "$OUT/"
+  NOAPPNAP_PATCHED=1
+fi
+
 # ui/egl-helpers.c passes an EGLNativeDisplayType straight to
 # eglGetPlatformDisplayEXT, whose prototype takes void*. Mesa's eglplatform.h
 # defines the native type as a pointer, so upstream never notices; ANGLE's
@@ -426,7 +438,7 @@ echo "==> Writing GPLv2 compliance files (COPYING + SOURCE.txt)"
 # carries exactly one source modification (the egl-helpers.c cast above) —
 # recorded in QEMU_PATCHES so SOURCE.txt discloses it, and published as a
 # patch-file asset (see PATCH_FILE above) on the release page.
-QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
+QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }${NOAPPNAP_PATCHED:+the App Nap opt-out patch (qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
 RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
   bash "$SCRIPT_DIR/qemu-bundle-license.sh" "$BUNDLE" "$WORK/qemu-${QEMU_VERSION}" "$QEMU_VERSION" \
     --target-list=aarch64-softmmu --enable-cocoa --enable-opengl --enable-virglrenderer \

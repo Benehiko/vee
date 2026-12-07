@@ -1,0 +1,37 @@
+macOS hosts: keep App Nap away from the QEMU process.
+
+Once the cocoa window is hidden or behind other windows for about half a
+minute, App Nap coalesces the process's timers. Guest timer interrupts
+then arrive late: an 8 ms sleep in a Linux guest overshot by about 48 ms
+at the median and 200 ms at worst, against 1 ms and 3 ms with the window
+in front. Every timer-driven guest activity suffers, including emulated
+vblanks, so a guest desktop drops to a fraction of its frame rate while
+someone watches it through a remote stream instead of the window.
+
+cocoa_display_init now begins an NSProcessInfo activity with
+NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+for the life of the process.
+
+diff --git a/ui/cocoa.m b/ui/cocoa.m
+index 13a1718..2d78874 100644
+--- a/ui/cocoa.m
++++ b/ui/cocoa.m
+@@ -2287,6 +2287,18 @@ static void cocoa_display_init(DisplayState *ds, DisplayOptions *opts)
+ 
+     [QemuApplication sharedApplication];
+ 
++    /*
++     * Opt out of App Nap. Once the window is hidden or in the background,
++     * macOS coalesces this process's timers, and the guest's timer
++     * interrupts then arrive tens to hundreds of milliseconds late. The
++     * activity lasts for the life of the process and still lets the Mac
++     * sleep when idle.
++     */
++    [[[NSProcessInfo processInfo]
++        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep |
++                                 NSActivityLatencyCritical
++                          reason:@"Running a virtual machine"] retain];
++
+     dcl.con = qemu_console_lookup_default();
+     kbd = qkbd_state_init(dcl.con);
+     surface = qemu_console_surface(dcl.con);
