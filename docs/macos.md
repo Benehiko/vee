@@ -142,7 +142,7 @@ EGL cast for ANGLE's int-typed native display (#93), and the published bundle
 now ships `libvirglrenderer` and exposes `virtio-gpu-gl-pci`.
 
 **Update (qemu-11.1.0-vee2):** the bundle also carries the cocoa OpenGL patch
-(`scripts/patches/qemu-11.1.0-cocoa-gl.patch`, applied at build time and
+(`scripts/patches/qemu-11.1.4-cocoa-gl.patch`, applied at build time and
 published as a release asset), so `-display cocoa,gl=es` has a windowed sink —
 upstream `ui/cocoa` is still 2D-only. Verified on an M4 Max: virglrenderer
 initializes with `ANGLE Metal Renderer: Apple M4 Max` and an Ubuntu desktop
