@@ -86,86 +86,12 @@ Examples:
 		sshExtraFlags = parsed.SSHFlags
 		remoteCmd := parsed.Command
 
-		cfg, state, err := loadRunningVM(name)
+		t, err := resolveSSHTarget(cmd.Context(), name, sshUser, sshIdentity)
 		if err != nil {
 			return err
 		}
 
-		user := sshUser
-		if user == "" {
-			user = cfg.SSHUsername()
-		}
-
-		// For TrueNAS, default to stored admin user.
-		if cfg.Template == "truenas" && user == "" {
-			user = cfg.TrueNASUser
-		}
-
-		// Always prefer the vee SSH keypair when no identity is specified.
-		if sshIdentity == "" {
-			home, herr := os.UserHomeDir()
-			if herr == nil {
-				veeKey := home + "/.vee/ssh/id_ed25519"
-				if _, statErr := os.Stat(veeKey); statErr == nil {
-					sshIdentity = veeKey
-				}
-			}
-		}
-
-		var host string
-		var port int
-
-		// Dispatch on state, which records the backend that actually started
-		// the VM. vz NAT has no host port-forwarding, so a recorded SSHPort
-		// (states written before vz configs rejected ssh_port) must never
-		// win — nothing listens on 127.0.0.1.
-		vzBackend := state.BackendName() == backend.VZ
-
-		switch {
-		case !vzBackend && state.SSHPort > 0 && loopbackSSHAlive(cmd.Context(), state.SSHPort):
-			// Something really listens on the recorded loopback port —
-			// QEMU's user-mode hostfwd, or the daemon's loopback proxy for
-			// bridge VMs. Probing beats trusting: states written by older
-			// versions can carry a port nothing serves (#110), and the
-			// daemon proxy disappears when the daemon stops; either way the
-			// dead port is skipped and the guest's LAN address is used.
-			host = "127.0.0.1"
-			port = state.SSHPort
-
-		case vzBackend || cfg.NIC.Mode == "bridge" || cfg.NIC.Mode == "":
-			// Bridge mode and vz NAT guests — resolve the IP from the host's
-			// lease/neighbour tables by MAC first, fall back to QGA.
-			mac := cfg.NIC.MAC
-			if mac == "" {
-				return fmt.Errorf("VM %q has no MAC address recorded; cannot resolve IP", name)
-			}
-			ip, resolveErr := vm.ResolveIPFromMAC(mac)
-			if resolveErr != nil && state.QGASocket != "" {
-				ip, resolveErr = vm.ResolveIPFromQGA(cmd.Context(), state.QGASocket)
-			}
-			if resolveErr != nil {
-				return fmt.Errorf("could not resolve IP for VM %q (MAC %s): %w\nGet the IP with: vee ip %s", name, mac, resolveErr, name)
-			}
-			host = ip
-			port = 22
-
-		default:
-			return fmt.Errorf("VM %q has no SSH port and is not on a bridge network; check --ssh-port or --nic-mode", name)
-		}
-
-		// Use a vee-managed known_hosts so that recreated VMs don't pollute
-		// ~/.ssh/known_hosts. Scrub any stale entry for this host before
-		// connecting — vee tracks VM identity, so a changed host key always
-		// means reinstall, never MITM.
-		veeKnownHosts := ""
-		if home, herr := os.UserHomeDir(); herr == nil {
-			veeKnownHosts = home + "/.vee/ssh/known_hosts"
-		}
-		if veeKnownHosts != "" {
-			vm.ScrubKnownHost(veeKnownHosts, host, port)
-		}
-
-		sshArgs := buildSSHArgs(user, host, port, sshIdentity, veeKnownHosts, remoteCmd, sshExtraFlags, cfg.WindowsGuest())
+		sshArgs := buildSSHArgs(t.user, t.host, t.port, t.identity, t.knownHosts, remoteCmd, sshExtraFlags, t.windowsGuest)
 
 		sshBin, err := exec.LookPath("ssh")
 		if err != nil {
@@ -175,8 +101,107 @@ Examples:
 		// Hand off to ssh. On unix this replaces the current process (execve) so
 		// signals flow naturally; on Windows it spawns ssh as a child and waits.
 		// See ssh_exec_unix.go / ssh_exec_windows.go.
-		return execSSH(sshBin, sshArgs, sshEnv(os.Environ(), vzBackend))
+		return execSSH(sshBin, sshArgs, sshEnv(os.Environ(), t.vz))
 	},
+}
+
+// sshTarget is where and as whom vee reaches a running VM over SSH.
+type sshTarget struct {
+	user, host           string
+	port                 int
+	identity, knownHosts string
+	windowsGuest, vz     bool
+}
+
+// resolveSSHTarget works out how to reach the running VM name over SSH: the
+// loopback port-forward when something listens there, otherwise the guest's
+// LAN address. Empty user and identity pick the VM's defaults.
+func resolveSSHTarget(ctx context.Context, name, userOverride, identityOverride string) (*sshTarget, error) {
+	cfg, state, err := loadRunningVM(name)
+	if err != nil {
+		return nil, err
+	}
+
+	user := userOverride
+	if user == "" {
+		user = cfg.SSHUsername()
+	}
+
+	// For TrueNAS, default to stored admin user.
+	if cfg.Template == "truenas" && user == "" {
+		user = cfg.TrueNASUser
+	}
+
+	identity := identityOverride
+	// Always prefer the vee SSH keypair when no identity is specified.
+	if identity == "" {
+		home, herr := os.UserHomeDir()
+		if herr == nil {
+			veeKey := home + "/.vee/ssh/id_ed25519"
+			if _, statErr := os.Stat(veeKey); statErr == nil {
+				identity = veeKey
+			}
+		}
+	}
+
+	var host string
+	var port int
+
+	// Dispatch on state, which records the backend that actually started
+	// the VM. vz NAT has no host port-forwarding, so a recorded SSHPort
+	// (states written before vz configs rejected ssh_port) must never
+	// win — nothing listens on 127.0.0.1.
+	vzBackend := state.BackendName() == backend.VZ
+
+	switch {
+	case !vzBackend && state.SSHPort > 0 && loopbackSSHAlive(ctx, state.SSHPort):
+		// Something really listens on the recorded loopback port —
+		// QEMU's user-mode hostfwd, or the daemon's loopback proxy for
+		// bridge VMs. Probing beats trusting: states written by older
+		// versions can carry a port nothing serves (#110), and the
+		// daemon proxy disappears when the daemon stops; either way the
+		// dead port is skipped and the guest's LAN address is used.
+		host = "127.0.0.1"
+		port = state.SSHPort
+
+	case vzBackend || cfg.NIC.Mode == "bridge" || cfg.NIC.Mode == "":
+		// Bridge mode and vz NAT guests — resolve the IP from the host's
+		// lease/neighbour tables by MAC first, fall back to QGA.
+		mac := cfg.NIC.MAC
+		if mac == "" {
+			return nil, fmt.Errorf("VM %q has no MAC address recorded; cannot resolve IP", name)
+		}
+		ip, resolveErr := vm.ResolveIPFromMAC(mac)
+		if resolveErr != nil && state.QGASocket != "" {
+			ip, resolveErr = vm.ResolveIPFromQGA(ctx, state.QGASocket)
+		}
+		if resolveErr != nil {
+			return nil, fmt.Errorf("could not resolve IP for VM %q (MAC %s): %w\nGet the IP with: vee ip %s", name, mac, resolveErr, name)
+		}
+		host = ip
+		port = 22
+
+	default:
+		return nil, fmt.Errorf("VM %q has no SSH port and is not on a bridge network; check --ssh-port or --nic-mode", name)
+	}
+
+	// Use a vee-managed known_hosts so that recreated VMs don't pollute
+	// ~/.ssh/known_hosts. Scrub any stale entry for this host before
+	// connecting — vee tracks VM identity, so a changed host key always
+	// means reinstall, never MITM.
+	veeKnownHosts := ""
+	if home, herr := os.UserHomeDir(); herr == nil {
+		veeKnownHosts = home + "/.vee/ssh/known_hosts"
+	}
+	if veeKnownHosts != "" {
+		vm.ScrubKnownHost(veeKnownHosts, host, port)
+	}
+
+	return &sshTarget{
+		user: user, host: host, port: port,
+		identity: identity, knownHosts: veeKnownHosts,
+		windowsGuest: cfg.WindowsGuest(), vz: vzBackend,
+	}, nil
 }
 
 // macOSTerminfoPrefixes are the terminal types a stock macOS install has

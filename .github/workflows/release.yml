@@ -90,6 +90,9 @@ jobs:
             --entitlements internal/vzhelper/vz.entitlements vee-vz-helper
           # Fail the release if the entitlement did not land.
           codesign -d --entitlements - vee-vz-helper 2>&1 | grep -q com.apple.security.virtualization
+          # The controller reader behind `vee gamepad` (Swift: GameController).
+          swiftc -O -o vee-gamepad-helper cmd/vee-gamepad-helper/main.swift
+          codesign --force --sign - --timestamp=none vee-gamepad-helper
 
       - name: Package binary
         id: package
@@ -101,6 +104,7 @@ jobs:
           # darwin/arm64 also ships the signed Virtualization.framework helper.
           EXTRA=""
           if [ -f vee-vz-helper ]; then EXTRA="vee-vz-helper"; fi
+          if [ -f vee-gamepad-helper ]; then EXTRA="${EXTRA} vee-gamepad-helper"; fi
           tar czf "dist/${ASSET}.tar.gz" "${BIN}" ${EXTRA} LICENSE README.md THIRD_PARTY_LICENSES
           ( cd dist && shasum -a 256 "${ASSET}.tar.gz" > "${ASSET}.tar.gz.sha256" )
 
@@ -201,6 +205,10 @@ jobs:
             echo 'if [ -f vee-vz-helper ]; then'
             echo '  install -m755 vee-vz-helper "$HOME/.vee/bin/vee-vz-helper"'
             echo '  xattr -d com.apple.quarantine "$HOME/.vee/bin/vee-vz-helper" 2>/dev/null || true'
+            echo 'fi'
+            echo 'if [ -f vee-gamepad-helper ]; then   # vee gamepad: controller bridge'
+            echo '  install -m755 vee-gamepad-helper "$HOME/.vee/bin/vee-gamepad-helper"'
+            echo '  xattr -d com.apple.quarantine "$HOME/.vee/bin/vee-gamepad-helper" 2>/dev/null || true'
             echo 'fi'
             echo '```'
             echo

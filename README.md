@@ -416,6 +416,7 @@ docs also live in this repo:
 - [docs/claude-skill.md](docs/claude-skill.md): the Claude Code skill for driving vee VMs, and how to install it globally
 - [docs/gpu-passthrough-gaming.md](docs/gpu-passthrough-gaming.md) — Sunshine + Moonlight streaming over GPU passthrough
 - [docs/audio.md](docs/audio.md): guest sound cards played through the host (`--audio`)
+- [docs/gamepad.md](docs/gamepad.md): a game controller on the Mac as an Xbox controller inside a Linux VM (`vee gamepad attach`)
 - [docs/media-sources.md](docs/media-sources.md) — attaching NFS/SMB/host-dir/block/USB media to VMs
 - [docs/pacman-mirror.md](docs/pacman-mirror.md) — host-side pacman caching proxy for Arch VMs
 - [docs/networking.md](docs/networking.md): NIC modes, and why user-mode NAT turns guest IPv6 off on hosts without a global IPv6 address

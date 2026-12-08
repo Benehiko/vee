@@ -1,6 +1,7 @@
 /vee
 /vee.exe
 /vee-vz-helper
+/vee-gamepad-helper
 site/public/
 site/.hugo_build.lock
 .claude/settings.local.json
