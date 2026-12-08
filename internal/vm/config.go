@@ -131,6 +131,10 @@ type GPUConfig struct {
 	// cursor and forwards deltas, which pointer-locked games need for
 	// mouse-look; Wayland compositors turn absolute motion into a zero delta).
 	Pointer string `yaml:"pointer,omitempty" json:"pointer,omitempty"`
+	// FullScreen opens the VM's display window in full screen. The guest
+	// follows the window's size, so the desktop takes the screen's
+	// resolution.
+	FullScreen bool `yaml:"full_screen,omitempty" json:"full_screen,omitempty"`
 	// VNC is the -vnc display address for GPU mode helios (e.g.
 	// "127.0.0.1:1" = TCP 5901). Helios renders through egl-headless, which
 	// has no window, so VNC is how the guest screen is viewed. Empty picks

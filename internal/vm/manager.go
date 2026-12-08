@@ -2049,7 +2049,7 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 			// QEMU whose build cannot be assumed to carry virglrenderer, and GL
 			// forwarding buys little under TCG anyway.
 			if emulated && !cfg.Headless {
-				opts = append(opts, qemu.WithDisplay(qemu.DisplayArgFor(platform.HostOS(), false, "", qemu.PointerDevice(cfg.GPU.Pointer))))
+				opts = append(opts, qemu.WithDisplay(windowedDisplay(cfg, qemu.DisplayArgFor(platform.HostOS(), false, "", qemu.PointerDevice(cfg.GPU.Pointer)))))
 			}
 			opts = append(opts, qemu.WithDevice(qemu.VirtioGPUDevice(arch, false, false, "")))
 		case cfg.GPU.disableGL:
@@ -2061,7 +2061,7 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 			if platform.IsMacOS() {
 				disp += ",show-cursor=on"
 			}
-			opts = append(opts, qemu.WithDisplay(disp))
+			opts = append(opts, qemu.WithDisplay(windowedDisplay(cfg, disp)))
 			opts = append(opts, qemu.WithDevice(qemu.VirtioGPUDevice(arch, false, false, "")+",edid=on,xres=1920,yres=1080"))
 		default:
 			// Host- and arch-aware GL adapter + display. On macOS this is
@@ -2084,7 +2084,7 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 			}
 			dev := qemu.VirtioGPUDevice(arch, true, cfg.GPU.Venus, cfg.GPU.HostMem) + ",edid=on,xres=1920,yres=1080"
 			opts = append(opts, qemu.WithDevice(dev))
-			opts = append(opts, qemu.WithDisplay(qemu.DisplayArgFor(platform.HostOS(), true, qemu.GLBackend(cfg.GPU.GLBackend), qemu.PointerDevice(cfg.GPU.Pointer))))
+			opts = append(opts, qemu.WithDisplay(windowedDisplay(cfg, qemu.DisplayArgFor(platform.HostOS(), true, qemu.GLBackend(cfg.GPU.GLBackend), qemu.PointerDevice(cfg.GPU.Pointer)))))
 			if platform.IsMacOS() {
 				m.provider.Logger().Info("virtio-gpu GL enabled — accelerated only with a virglrenderer-capable QEMU (vee-qemu, UTM, or a qemu-virgl tap); stock/Homebrew QEMU renders in software",
 					zap.String("vm", cfg.Name),

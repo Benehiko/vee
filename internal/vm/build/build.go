@@ -99,6 +99,8 @@ type Opts struct {
 	// "tablet" (absolute, default) or "mouse" (relative, for pointer-locked
 	// games).
 	Pointer string
+	// FullScreen opens the VM window in full screen.
+	FullScreen bool
 	// Audio attaches an output-only sound card played through the host.
 	Audio bool
 	// HeliosSetup is the host path to HeliosSetup.exe for GPU mode helios
@@ -644,6 +646,12 @@ func applyOverrides(ctx context.Context, cfg *vm.VMConfig, opts Opts, prov provi
 	}
 	if opts.Pointer != "" {
 		cfg.GPU.Pointer = opts.Pointer
+	}
+	if opts.FullScreen {
+		if cfg.Headless {
+			return fmt.Errorf("--full-screen needs a window; drop --headless")
+		}
+		cfg.GPU.FullScreen = true
 	}
 	if opts.Audio {
 		if cfg.BackendName() != backend.QEMU {

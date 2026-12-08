@@ -213,6 +213,12 @@ func DisplayArgFor(hostOS string, gl bool, backend GLBackend, pointer PointerDev
 	return fmt.Sprintf("%s,gl=%s", base, backend)
 }
 
+// FullScreen returns the -display value with its window opened in full
+// screen. The cocoa, gtk and sdl backends all take full-screen=on.
+func FullScreen(display string) string {
+	return display + ",full-screen=on"
+}
+
 // DefaultGLBackend returns the recommended GL backend for a host OS: the stable
 // ANGLE/Metal "es" path on macOS, host EGL "on" elsewhere.
 func DefaultGLBackend(hostOS string) GLBackend {
