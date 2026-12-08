@@ -1,0 +1,33 @@
+venus: read the resource entry under the resource lock
+
+vkr_context_get_resource() searched the resource table under
+resource_mutex but read entry->data after unlocking it. Ring threads
+look up reply and command-stream resources while the context thread
+adds and removes resources; an insert that rehashes the table frees
+the entry array, so the late read returned NULL or a stale pointer.
+With multi-ring Venus guests (Mesa 24.2+), whose per-thread rings are
+created and destroyed as threads come and go, the context died with
+"failed to set reply stream: invalid res_id" or "failed to look up
+object". Read the entry while still holding the lock.
+
+diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+index 12541a7..7d394c2 100644
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -147,11 +147,15 @@ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id);
+ static inline struct vkr_resource *
+ vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
+ {
++   /* Read the entry while holding the lock: an insert from another thread can
++    * rehash the table and free the entry array as soon as the lock drops.
++    */
+    mtx_lock(&ctx->resource_mutex);
+    const struct hash_entry *entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
++   struct vkr_resource *res = likely(entry) ? entry->data : NULL;
+    mtx_unlock(&ctx->resource_mutex);
+ 
+-   return likely(entry) ? entry->data : NULL;
++   return res;
+ }
+ 
+ static inline void
