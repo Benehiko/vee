@@ -22,4 +22,7 @@ vee config myvm
 
 # Pick a VM from the list
 vee config
+
+# Open the VM window in full screen from its next start (--full-screen=false undoes it)
+vee config myvm --full-screen
 ```

@@ -202,6 +202,25 @@ rate under FEX.
 
 To play with a controller, see [Game controllers]({{< relref "controllers" >}}).
 
+## Full screen and sound
+
+Open the VM window in full screen with **Cmd+F** (or **View → Enter
+Fullscreen**), or have vee do it at every start:
+
+```sh
+vee config gamer --full-screen
+vee stop gamer && vee start gamer
+```
+
+The guest desktop then takes the screen's full resolution. In the game, pick
+**Fullscreen** at a low resolution such as 1280x720 rather than **Borderless**:
+Proton scales a full-screen game up to the screen, so the game keeps
+rendering few pixels, while borderless renders at the desktop's resolution.
+
+The desktop template gives the VM a sound card that plays through the Mac.
+If a game is silent, check that the VM has one (`vee config gamer --audio`,
+then restart the VM) and that the game was not launched muted.
+
 ## Troubleshooting
 
 `~/.vee/vms/<vm>/qemu.log` on the Mac holds QEMU's, the render server's and

@@ -20,6 +20,7 @@ var (
 	configGPUVenus   bool
 	configAudio      bool
 	configQemuBinary string
+	configFullScreen bool
 )
 
 var configCmd = &cobra.Command{
@@ -33,8 +34,8 @@ If omitted, the VM list opens and you can navigate to the VM you want to edit.
 
 With --ssh-port the change is made directly (no TUI): the port is saved to the
 VM's config and, if the VM is running on user-mode NAT, forwarded live via QMP
-so no restart is needed. --pointer, --gpu-venus, --audio, --qemu-binary,
---cpu-pinning, --memory, --cpus, and --nic-mode likewise skip the TUI and save
+so no restart is needed. --pointer, --gpu-venus, --audio, --full-screen,
+--qemu-binary, --cpu-pinning, --memory, --cpus, and --nic-mode likewise skip the TUI and save
 directly, taking effect on the VM's next start.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -78,6 +79,17 @@ directly, taking effect on the VM's next start.`,
 				return err
 			}
 			fmt.Printf("audio set to %t; takes effect the next time %s starts\n", configAudio, name)
+			return nil
+		}
+		if cmd.Flags().Changed("full-screen") {
+			if name == "" {
+				return fmt.Errorf("--full-screen requires a VM name")
+			}
+			mgr := vm.NewManager(prov)
+			if err := mgr.SetFullScreen(name, configFullScreen); err != nil {
+				return err
+			}
+			fmt.Printf("full screen set to %t; takes effect the next time %s starts\n", configFullScreen, name)
 			return nil
 		}
 		if cmd.Flags().Changed("qemu-binary") {
@@ -167,6 +179,7 @@ directly, taking effect on the VM's next start.`,
 }
 
 func init() {
+	configCmd.Flags().BoolVar(&configFullScreen, "full-screen", false, "Open the VM window in full screen (--full-screen=false for a normal window); the guest desktop takes the screen's resolution. Applies on the next start")
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
 	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
 	configCmd.Flags().StringVar(&configQemuBinary, "qemu-binary", "", "Run this VM with its own qemu-system binary instead of the vee-managed one, e.g. a test bundle's bin/qemu-system-aarch64; --qemu-binary= goes back to the managed build; applies on the next start")
