@@ -292,8 +292,8 @@ the user verbatim. The knob is wired for arm64 (aarch64) QEMU guests only;
 frameworks do not work inside a VM (see the macOS-guest caveats below).
 
 **Current HVF status:** QEMU gained HVF EL2 support in **11.1**, and vee's
-pinned bundle is **11.1.0** (`qemu-11.1.0-vee3`, built from the upstream final
-released 2026-08-11). The full chain is verified on an M4 Max: an Ubuntu 24.04 arm64 guest
+pinned bundle is **11.1.4** (`qemu-11.1.4-vee4`, built from the upstream 11.1.4
+release). The full chain is verified on an M4 Max: an Ubuntu 24.04 arm64 guest
 boots with `CPU: All CPU(s) started at EL2` and KVM initialized in-guest, using
 exactly the arguments vee generates. The hardware floor is an M3-or-later Mac
 on macOS 15+ (older bundles — 10.0.2 and earlier — refuse EL2 outright on every
