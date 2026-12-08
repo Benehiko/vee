@@ -157,6 +157,20 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
   rm -rf "$VIRGL_SRC" "$VIRGL_PREFIX"
   git clone --filter=blob:none https://github.com/utmapp/virglrenderer.git "$VIRGL_SRC"
   git -C "$VIRGL_SRC" checkout --quiet "$VIRGL_REF"
+  # Ring threads look up reply and command-stream resources while the worker's
+  # main thread adds and removes the resource behind each guest thread's ring
+  # (Mesa's multi-ring Venus). An insert that rehashes frees the entry array,
+  # so vkr_context_get_resource must read the entry before it drops the lock;
+  # the patch does, and fixes contexts dying with "invalid res_id" or "failed
+  # to look up object". Upstream has the same code.
+  VIRGL_PATCH="$SCRIPT_DIR/patches/virglrenderer-utm-resource-lookup-race.patch"
+  if [[ -f "$VIRGL_PATCH" ]]; then
+    echo "==> Applying $(basename "$VIRGL_PATCH") to virglrenderer"
+    patch -d "$VIRGL_SRC" -p1 --no-backup-if-mismatch < "$VIRGL_PATCH"
+    VIRGL_PATCH_APPLIED="$VIRGL_PATCH"
+    mkdir -p "$OUT"
+    cp "$VIRGL_PATCH" "$OUT/"
+  fi
   ANGLE_P="$(brew --prefix startergo/angle/angle)"
   EPOXY_P="$(brew --prefix startergo/libepoxy/libepoxy)"
   ( cd "$VIRGL_SRC" &&
@@ -471,7 +485,7 @@ echo "==> Collecting third-party licenses"
 # Everything in lib/ besides QEMU is separately licensed; ship each license
 # text, and list each Homebrew source tarball for the release to attach.
 mkdir -p "$OUT"
-VIRGL_SRC="${VIRGL_SRC:-}" VIRGL_REF="${VIRGL_REF:-}" \
+VIRGL_SRC="${VIRGL_SRC:-}" VIRGL_REF="${VIRGL_REF:-}" VIRGL_PATCH="${VIRGL_PATCH_APPLIED:-}" \
 MVK_SRC="${MVK_SRC:-}" MVK_REF="${MVK_REF:-}" \
 SPVC_SRC="${SPVC_ROOT:-}" SPVC_REV="${SPVC_REV:-}" \
 MVK_PATCH="${MVK_PATCH_APPLIED:-}" SPVC_PATCH="${SPVC_ROOT:+$SPVC_PATCH}" \

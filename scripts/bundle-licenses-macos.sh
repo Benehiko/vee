@@ -19,6 +19,7 @@
 #
 # Env (all optional; a component built from source is listed only when set):
 #   VIRGL_SRC, VIRGL_REF   utmapp/virglrenderer checkout and commit
+#   VIRGL_PATCH            patch file applied to virglrenderer
 #   MVK_SRC, MVK_REF       utmapp/MoltenVK checkout (after fetchDependencies)
 #   SPVC_SRC, SPVC_REV     patched SPIRV-Cross checkout MoltenVK was built with
 #   MVK_PATCH, SPVC_PATCH  patch files applied to MoltenVK and SPIRV-Cross
@@ -141,7 +142,13 @@ done
 
 if [[ -n "${VIRGL_SRC:-}" ]]; then
   copy_licenses virglrenderer "$VIRGL_SRC"
-  ROWS+=("| virglrenderer | utmapp/virglrenderer@${VIRGL_REF:-unknown} | MIT | https://github.com/utmapp/virglrenderer | none |")
+  virgl_mod="none"
+  if [[ -n "${VIRGL_PATCH:-}" && -f "$VIRGL_PATCH" ]]; then
+    virgl_mod="$(basename "$VIRGL_PATCH")"
+    mkdir -p "$LIC_ROOT/virglrenderer/patches"
+    cp "$VIRGL_PATCH" "$LIC_ROOT/virglrenderer/patches/"
+  fi
+  ROWS+=("| virglrenderer | utmapp/virglrenderer@${VIRGL_REF:-unknown} | MIT | https://github.com/utmapp/virglrenderer | $virgl_mod |")
 fi
 
 if [[ -n "${MVK_SRC:-}" ]]; then
