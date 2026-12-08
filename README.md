@@ -90,7 +90,7 @@ Both the distro and `distro-version` forms shell-complete from the built-in list
 |--------|-------|
 | `ubuntu` | Cloud image (cloud-init ready) — 24.04, 22.04, 20.04 |
 | `arch` | Bootstrap image |
-| `fedora` | Cloud image (cloud-init ready) — 42, 41 · aarch64 + x86_64 |
+| `fedora` | Cloud image (cloud-init ready) — 45, 44, 43, 42, 41 · aarch64 + x86_64 |
 | `alpine` | Cloud image |
 | `bazzite` | Fedora Atomic gaming ISO |
 | `omarchy` | Omarchy (Arch + Hyprland) desktop ISO — installs unattended via a vee-generated autoinstall seed |

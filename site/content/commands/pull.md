@@ -51,7 +51,7 @@ vee pull macos https://updates.cdn-apple.com/…/UniversalMac_15.5_24F74_Restore
 |--------|-------|
 | `ubuntu` | Cloud image (cloud-init ready) — 24.04, 22.04, 20.04 |
 | `arch` | Bootstrap image |
-| `fedora` | Cloud image — 42, 41, 40 |
+| `fedora` | Cloud image — 45, 44, 43, 42, 41 |
 | `alpine` | Cloud image |
 | `bazzite` | Fedora Atomic gaming ISO |
 | `omarchy` | Omarchy (Arch + Hyprland) desktop ISO |

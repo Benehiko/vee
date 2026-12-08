@@ -20,13 +20,16 @@ import (
 // fedoraReleasesBase is the Fedora mirror-redirect base for released images.
 const fedoraReleasesBase = "https://download.fedoraproject.org/pub/fedora/linux/releases"
 
-// FedoraVersion is a Fedora release number like "42".
+// FedoraVersion is a Fedora release number like "45".
 type FedoraVersion string
 
 // KnownFedoraVersions lists supported Fedora versions, newest first. Only
 // releases whose cloud image follows the modern "Fedora-Cloud-Base-Generic"
 // naming are listed; older releases used a different scheme and are omitted.
 var KnownFedoraVersions = []FedoraVersion{
+	"45",
+	"44",
+	"43",
 	"42",
 	"41",
 }
@@ -36,6 +39,9 @@ var KnownFedoraVersions = []FedoraVersion{
 // Fedora-Cloud-Base-Generic-42-1.1.aarch64.qcow2) and is bumped per respin, so
 // it must be tracked alongside the release number.
 var fedoraCompose = map[FedoraVersion]string{
+	"45": "1.4",
+	"44": "1.7",
+	"43": "1.6",
 	"42": "1.1",
 	"41": "1.4",
 }
