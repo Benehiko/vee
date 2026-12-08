@@ -1,0 +1,49 @@
+macOS hosts: map virgl blobs as subregions under HVF.
+
+virtio_gpu_virgl_map_resource_blob uses virgl_renderer_resource_map_fixed
+when a blob's offset and size are host-page aligned. That mmaps the blob
+with MAP_FIXED over QEMU's pages under the hostmem window. KVM picks the
+new pages up through the host page tables; Hypervisor.framework does not:
+it keeps the stage-2 mapping it made of the original background pages
+when the hostmem window was registered. The guest then reads and writes
+that background memory while the renderer uses the blob.
+
+With Venus this hit any blob that happened to land 16K-aligned in the
+window: a guest's 1 MiB reply buffer read back as zeros, so vkCreateInstance
+failed with "unsupported renderer instance version 0.0" and the
+application fell back to software rendering. Unaligned blobs already took
+the subregion path, which goes through the memory listener and hv_vm_map,
+and worked.
+
+Skip map_fixed when HVF is the accelerator, so every blob is mapped as a
+subregion.
+
+diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+index 98625f2..11d41cd 100644
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -19,6 +19,7 @@
+ #include "hw/virtio/virtio-gpu.h"
+ #include "hw/virtio/virtio-gpu-bswap.h"
+ #include "hw/virtio/virtio-gpu-pixman.h"
++#include "system/hvf.h"
+ 
+ #include "ui/egl-helpers.h"
+ 
+@@ -191,7 +192,15 @@ virtio_gpu_virgl_map_resource_blob(VirtIOGPU *g,
+      * non-aligned blob offsets.  Fall through to the subregion method when
+      * alignment requirements are not met.
+      */
+-    if (QEMU_IS_ALIGNED(offset, qemu_real_host_page_size()) &&
++    /*
++     * MAP_FIXED replaces QEMU's pages under the hostmem window. KVM follows
++     * that through the host page tables, but Hypervisor.framework keeps the
++     * guest mapping it made of the original pages, so under HVF the guest
++     * would keep reading the background memory instead of the blob. Map
++     * blobs as subregions there instead.
++     */
++    if (!hvf_enabled() &&
++        QEMU_IS_ALIGNED(offset, qemu_real_host_page_size()) &&
+         QEMU_IS_ALIGNED(res->base.blob_size, qemu_real_host_page_size())) {
+         ret = virgl_renderer_resource_map_fixed(res->base.resource_id,
+                                                 gl->hostmem_mmap + offset);
