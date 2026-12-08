@@ -1,0 +1,73 @@
+---
+title: Game controllers
+weight: 20
+---
+
+`vee gamepad attach` makes a controller connected to your Mac appear inside a
+running Linux VM as a wired Xbox Series controller. Steam, SDL and Proton
+recognise it as one, so games show Xbox button prompts and Steam applies its
+Xbox controller template.
+
+## Connect the controller to the Mac
+
+Pair or plug in the controller on the Mac as usual:
+
+- **USB:** plug it in.
+- **Bluetooth:** hold the controller's pairing button (on an Xbox controller,
+  the small button on top) until the Xbox button flashes, then pick it in
+  **System Settings → Bluetooth**.
+
+macOS supports Xbox One and Series, PlayStation 4 and 5, and Switch Pro
+controllers. Any of them works; the VM always sees an Xbox Series controller.
+
+## Bridge it into the VM
+
+With the VM running:
+
+```sh
+vee gamepad attach gamer
+# bridging the controller into gamer; press Ctrl-C to stop
+```
+
+The bridge runs in the foreground; leave it open while you play, in its own
+terminal tab. Press Ctrl-C to stop it, which removes the virtual controller
+from the guest.
+
+Check that the guest sees it:
+
+```sh
+vee ssh gamer -- cat /proc/bus/input/devices | grep -A1 'Xbox'
+#   N: Name="Microsoft Xbox Series S|X Controller"
+```
+
+In Steam, **Settings → Controller** lists it as an Xbox controller. Steam
+Input applies its Xbox layout to games, and Proton passes the controller to
+Windows games as an XInput device.
+
+## How it works
+
+macOS's own driver holds the controller, and taking it away from macOS for
+USB passthrough needs root or an entitlement only Apple grants. vee leaves
+the controller with macOS instead:
+
+1. `vee-gamepad-helper` on the Mac reads the controller through Apple's
+   GameController framework, over USB or Bluetooth.
+2. vee streams the controller's state over the VM's SSH connection.
+3. A small agent in the guest creates a virtual controller through `uinput`,
+   with the USB identity the kernel's `xpad` driver gives a wired Xbox
+   Series controller (vendor `045e`, product `0b12`).
+
+## Requirements
+
+- `vee-gamepad-helper` next to `vee` or in `~/.vee/bin`. Release tarballs for
+  `darwin-arm64` include it; from a checkout, `make gamepad-helper` builds
+  and installs it.
+- A Linux guest with `python3` and passwordless `sudo` for the SSH user. The
+  desktop template has both.
+
+## Limitations
+
+- **No rumble.** The virtual controller accepts force-feedback requests, but
+  macOS refuses controller haptics to the helper.
+- **One controller.** The bridge follows the first controller macOS reports.
+- **Linux guests only.** Windows guests have no `uinput`.
