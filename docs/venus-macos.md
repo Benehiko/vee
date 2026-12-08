@@ -9,6 +9,10 @@ the guest `vulkaninfo` reports a device such as
 Venus on macOS is experimental. OpenGL (virgl) remains the stable path for the
 desktop itself.
 
+To play Windows games this way (Steam and Proton under FEX-Emu, DirectX 12
+through vkd3d-proton), follow the
+[Gaming on macOS](https://vee.benehiko.com/macos-gaming/) guide.
+
 ## Requirements
 
 - An Apple Silicon Mac on **macOS 26 or later**. Venus guests use 4K pages and

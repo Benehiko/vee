@@ -1,0 +1,191 @@
+---
+title: DirectX 12 games
+weight: 10
+---
+
+This page sets up a Fedora desktop VM that runs Windows DirectX 12 games from
+Steam on the Mac's GPU. Proton translates DirectX 12 to Vulkan with
+vkd3d-proton, FEX-Emu runs the x86-64 game on the arm64 guest, and the guest's
+Venus driver hands the Vulkan calls to MoltenVK on the Mac, which turns them
+into Metal. See [Vulkan (Venus) on macOS](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md)
+for how the Venus path itself works.
+
+## Requirements
+
+- An Apple Silicon Mac on **macOS 26 or later**. Venus maps guest memory at 4K
+  granularity, which Hypervisor.framework allows only from macOS 26.
+- vee's QEMU bundle **`qemu-11.1.0-vee4` or later**. vee downloads it on its
+  own. Earlier bundles abort DirectX 12 games with an `Invalid Resource`
+  error (vee3), or ship no Venus render server at all (vee2 and older).
+- Disk space: Steam, Proton and the x86-64 root filesystem take about 15 GB
+  before any game; Elden Ring takes another 70 GB.
+
+## 1. Create the VM
+
+Games want memory and cores. Give the VM most of what the Mac can spare:
+
+```sh
+vee create gamer --template desktop --distro fedora \
+  --gpu-mode virtio --gpu-venus --cpus 8 --memory 32G
+vee wait gamer --cloud-init
+vee stop gamer && vee start gamer        # boot into the desktop
+vee resize gamer 200G --yes              # room for Steam games
+```
+
+Check that the guest sees the Mac's GPU:
+
+```sh
+vee ssh gamer -- vulkaninfo --summary | grep deviceName
+#   deviceName = Virtio-GPU Venus (Apple M4 Max)
+```
+
+If it reports only `llvmpipe`, the guest fell back to software Vulkan; see
+[Troubleshooting](#troubleshooting).
+
+## 2. Install FEX-Emu
+
+Fedora packages FEX and an x86-64 Fedora root filesystem for it. Run these in
+the guest (`vee ssh gamer`):
+
+```sh
+sudo dnf install -y fex-emu fex-emu-utils fex-emu-thunks fex-emu-rootfs-fedora-42 erofs-utils
+```
+
+If `qemu-user-static` is installed, its handlers claim x86 binaries before
+FEX does. Turn them off so FEX runs every x86 program:
+
+```sh
+for f in qemu-x86_64-static qemu-i386-static; do
+  sudo ln -sf /dev/null /etc/binfmt.d/$f.conf
+done
+sudo systemctl restart systemd-binfmt
+ls /proc/sys/fs/binfmt_misc/ | grep FEX       # FEX-x86 and FEX-x86_64
+```
+
+## 3. Bring the x86-64 Mesa up to date
+
+Games inside FEX load the **x86-64** Venus driver from FEX's root filesystem,
+not the guest's own aarch64 one. The packaged root filesystem carries an older
+Mesa whose Venus driver lacks extensions vkd3d-proton needs. Unpack the root
+filesystem into your home directory and install the x86-64 Mesa that matches
+the guest's:
+
+```sh
+R=~/.fex-emu/RootFS/Fedora_42
+mkdir -p ~/.fex-emu/RootFS
+fsck.erofs --extract=$R --no-preserve /usr/share/fex-emu/RootFS/default.erofs
+echo '{"Config": {"RootFS": "Fedora_42"}}' > ~/.fex-emu/Config.json
+
+mkdir -p /tmp/mesa-x86 && cd /tmp/mesa-x86
+dnf download --forcearch=x86_64 --arch=x86_64 \
+  mesa-vulkan-drivers mesa-filesystem libdrm \
+  libwayland-client libwayland-server libwayland-cursor libwayland-egl
+for p in *.rpm; do (cd $R && rpm2cpio /tmp/mesa-x86/$p | cpio -idmu --quiet); done
+```
+
+Confirm that an x86-64 program sees Venus:
+
+```sh
+dnf download --forcearch=x86_64 --arch=x86_64 vulkan-tools
+mkdir vt && (cd vt && rpm2cpio ../vulkan-tools-*.rpm | cpio -idm --quiet)
+FEXInterpreter vt/usr/bin/vulkaninfo --summary | grep deviceName
+```
+
+## 4. Install Steam
+
+Valve's Steam launcher is x86-only. Install it into `~/.local`:
+
+```sh
+mkdir -p ~/steam-launcher && cd ~/steam-launcher
+curl -fsSL -o steam_latest.tar.gz https://repo.steampowered.com/steam/archive/stable/steam_latest.tar.gz
+tar xzf steam_latest.tar.gz
+make -C steam-launcher install-bin install-icons install-bootstrap install-desktop PREFIX=$HOME/.local
+```
+
+Steam's web helper runs inside Valve's pressure-vessel container, which must
+reach FEX's server process. Save this wrapper as `~/.local/bin/steam-fex` and
+make it executable (`chmod +x ~/.local/bin/steam-fex`):
+
+```sh
+#!/bin/sh
+# Run Valve's x86 Steam launcher under FEX-Emu.
+# FEX reserves a huge address space; a core dump of a crashed Steam
+# process would take minutes and tens of GB to write.
+ulimit -c 0
+: "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
+# FEXServer stays in the foreground without a terminal, so background it.
+FEXServer -p 300 >/dev/null 2>&1 &
+sock="$XDG_RUNTIME_DIR/$(id -u).FEXServer.Socket"
+i=0; while [ ! -S "$sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+# Share the server's socket into Steam's container.
+export PRESSURE_VESSEL_FILESYSTEMS_RW="$sock${PRESSURE_VESSEL_FILESYSTEMS_RW:+:$PRESSURE_VESSEL_FILESYSTEMS_RW}"
+exec FEXBash -c 'exec "$HOME/.local/bin/steam" "$@"' steam "$@"
+```
+
+Start Steam from a terminal **in the VM's desktop** (open it with
+`vee view gamer`), not over SSH, so it inherits the session's display:
+
+```sh
+steam-fex
+```
+
+The first start downloads Steam's runtime and takes several minutes under
+emulation. Sign in when the window appears.
+
+## 5. Install Proton with Venus support
+
+Stock Proton's vkd3d-proton and DXVK expect a few Vulkan features MoltenVK
+does not provide, and stop before the game renders. A Proton build for Venus
+on macOS needs these changes:
+
+| Component | Change |
+|-----------|--------|
+| DXVK | Accepts a device without `depthClipEnable` and falls back to depth clamp |
+| vkd3d-proton | Treats transform feedback queries as optional |
+| vkd3d-proton | Relaxes the single-texel buffer alignment check when descriptor buffers are absent |
+| vkd3d-proton | Query resolve and decompression shaders read plain `uint` words, which MoltenVK's shader translation handles |
+
+Patched builds will ship with veneer; until then, build DXVK and
+vkd3d-proton with these changes and place the DLLs in a copy of Proton
+Experimental under `~/.local/share/Steam/compatibilitytools.d/`. Restart
+Steam, open the game's **Properties → Compatibility**, and pick that build.
+
+## 6. Launch the game
+
+In the game's **Properties → General → Launch options**, steer DXVK and
+vkd3d-proton to the Venus device; otherwise they can pick the software
+`llvmpipe` device that Mesa also offers:
+
+```
+VKD3D_FILTER_DEVICE_NAME=Venus DXVK_FILTER_DEVICE_NAME=Venus %command%
+```
+
+Start the game from Steam. The first launch compiles every shader through
+MoltenVK and takes minutes; later launches reuse the cache. Then lower the
+graphics settings to their minimum: the CPU, not the GPU, limits the frame
+rate under FEX.
+
+To play with a controller, see [Game controllers]({{< relref "controllers" >}}).
+
+## Troubleshooting
+
+`~/.vee/vms/<vm>/qemu.log` on the Mac holds QEMU's, the render server's and
+MoltenVK's output; start there.
+
+- **The game runs on `llvmpipe` or reports no Vulkan device.** Check the
+  launch options above, then run step 3's `FEXInterpreter vulkaninfo` check.
+  An x86-64 Mesa older than the guest's aarch64 Mesa can fail to talk to
+  the render server.
+- **`Invalid Resource` in `qemu.log`, then the game exits.** The QEMU bundle
+  predates `qemu-11.1.0-vee4`. Update vee, then stop and start the VM.
+- **`Shader library compile failed` in `qemu.log`.** MoltenVK could not turn
+  one of the game's shaders into Metal, and the game loses its device.
+  Report the shader in an issue with the log lines around the error.
+- **"Unable to open connection to X" when starting Steam.** Steam was
+  started outside the desktop session. Start it from a terminal in the VM
+  window, or pass the session's `DISPLAY`, `WAYLAND_DISPLAY` and
+  `XAUTHORITY`: Xwayland's `-auth` argument (`ps -o args= -C Xwayland`) names
+  the right `XAUTHORITY` file.
+- **`CmdDrawIndirect with geometry shader is not yet supported` in
+  `qemu.log`.** MoltenVK skips those draws, so some effects are missing. The
+  game keeps running.
