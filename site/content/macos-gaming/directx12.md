@@ -145,10 +145,45 @@ on macOS needs these changes:
 | vkd3d-proton | Relaxes the single-texel buffer alignment check when descriptor buffers are absent |
 | vkd3d-proton | Query resolve and decompression shaders read plain `uint` words, which MoltenVK's shader translation handles |
 
-Patched builds will ship with veneer; until then, build DXVK and
-vkd3d-proton with these changes and place the DLLs in a copy of Proton
-Experimental under `~/.local/share/Steam/compatibilitytools.d/`. Restart
-Steam, open the game's **Properties → Compatibility**, and pick that build.
+[Veneer](https://github.com/Benehiko/veneer) keeps these changes as patches
+and builds them (see its
+[translators guide](https://github.com/Benehiko/veneer/blob/main/docs/translators.md)):
+
+```sh
+git clone https://github.com/Benehiko/veneer && cd veneer
+nix develop .#translators      # x86_64 Linux; the MinGW toolchain comes from Nix's cache
+make translators               # dist/translators/dxvk-*-venus.tar.gz, vkd3d-proton-*-venus.tar.zst
+```
+
+In the VM, install **Proton Experimental** from Steam's library, copy it
+into a tool of its own, then swap in the patched DLLs:
+
+```sh
+C=~/.local/share/Steam/compatibilitytools.d/Proton-venus
+cp -a ~/.local/share/Steam/steamapps/common/"Proton - Experimental" "$C"
+cat > "$C/compatibilitytool.vdf" <<'VDF'
+"compatibilitytools"
+{
+  "compat_tools"
+  {
+    "Proton-venus"
+    {
+      "install_path" "."
+      "display_name" "Proton Experimental (Venus)"
+      "from_oslist"  "windows"
+      "to_oslist"    "linux"
+    }
+  }
+}
+VDF
+```
+
+Extract the two archives, then copy `x64/*.dll` over
+`$C/files/lib/wine/dxvk/x86_64-windows/` and
+`$C/files/lib/wine/vkd3d-proton/x86_64-windows/`, and `x32/*.dll` (DXVK) or
+`x86/*.dll` (vkd3d-proton) over the matching `i386-windows/` directories.
+Restart Steam, open the game's **Properties → Compatibility**, and pick
+**Proton Experimental (Venus)**.
 
 ## 6. Launch the game
 
