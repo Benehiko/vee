@@ -131,9 +131,13 @@ export PKG_CONFIG_PATH="$PKGS"
 # commit below (UTM's patches/sources). Build it with UTM's options against
 # the bottled ANGLE and libepoxy, and link QEMU against it.
 #
-# Each Venus context runs in a render-server thread rather than a forked
-# child: a child forked without exec cannot reach macOS XPC services, so
-# MoltenVK fails to compile shaders ("Unable to reach MTLCompilerService").
+# Each Venus context runs in its own worker process. On macOS, macos-next
+# posix_spawns the worker (fork and exec), so it can reach XPC services such
+# as MTLCompilerService; a child forked without exec cannot. Thread workers
+# share one process, one context list keyed by context ID and one global
+# renderer lock across every context, and break under the context churn Wine
+# and Steam cause: a context ID reused before the old context is gone routes
+# commands into the dead context, and one blocking submit stalls all others.
 # VEE_VIRGL_UTM=0 keeps the startergo bottle (virgl GL only, no Venus).
 VIRGL_PREFIX=""
 if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
@@ -160,7 +164,7 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
       "-Dc_args=-I$ANGLE_P/include" "-Dcpp_args=-I$ANGLE_P/include" "-Dobjc_args=-I$ANGLE_P/include" \
       "--pkg-config-path=$ANGLE_P/lib/pkgconfig:$EPOXY_P/lib/pkgconfig" \
       "-Ddrm-renderers=[]" -Dvenus=true -Dcheck-gl-errors=false \
-      -Drender-server-mode=process -Drender-server-worker=thread \
+      -Drender-server-mode=process -Drender-server-worker=process \
       -Dtests=false -Dvideo=false -Dtracing=none &&
     meson compile -C build &&
     meson install -C build )
@@ -251,6 +255,19 @@ if [[ -f "$NOAPPNAP_PATCH" ]]; then
   mkdir -p "$OUT"
   cp "$NOAPPNAP_PATCH" "$OUT/"
   NOAPPNAP_PATCHED=1
+fi
+
+# Under HVF a blob mapped with MAP_FIXED over the hostmem window stays
+# invisible to the guest: Hypervisor.framework keeps mapping the window's
+# original pages. Any Venus blob that landed 16K-aligned read back as zeros.
+# This patch maps every blob as a subregion when HVF is the accelerator.
+SUBREGION_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-hvf-blob-subregion.patch"
+if [[ -f "$SUBREGION_PATCH" ]]; then
+  echo "==> Applying $(basename "$SUBREGION_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$SUBREGION_PATCH"
+  mkdir -p "$OUT"
+  cp "$SUBREGION_PATCH" "$OUT/"
+  SUBREGION_PATCHED=1
 fi
 
 # ui/egl-helpers.c passes an EGLNativeDisplayType straight to
@@ -399,7 +416,36 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   rm -rf "$MVK_SRC"
   git clone --filter=blob:none https://github.com/utmapp/MoltenVK.git "$MVK_SRC"
   git -C "$MVK_SRC" checkout --quiet "$MVK_REF"
-  ( cd "$MVK_SRC" && ./fetchDependencies --macos && make macos )
+  # With a residency set, MoltenVK released a destroyed resource and dropped it
+  # from the set at once, so GPU work whose descriptors still referenced it
+  # aborted with an Invalid Resource error (vkd3d-proton leaves such stale
+  # descriptors). The patch defers both until earlier command buffers complete.
+  MVK_PATCH="$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch"
+  if [[ -f "$MVK_PATCH" ]]; then
+    echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
+    patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
+    mkdir -p "$OUT"
+    cp "$MVK_PATCH" "$OUT/"
+  fi
+  # UTM's SPIRV-Cross fork emits invalid MSL for robust loads of structs and
+  # bounds-checks buffer-device-address accesses; patch it before
+  # fetchDependencies builds it into MoltenVK (via --spirv-cross-root; the
+  # script ignores a SPIRV_CROSS_ROOT environment variable).
+  SPVC_PATCH="$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch"
+  SPVC_ROOT=""
+  if [[ -f "$SPVC_PATCH" ]]; then
+    SPVC_SRC="$WORK/spirv-cross"
+    SPVC_REV=$(cat "$MVK_SRC/ExternalRevisions/SPIRV-Cross_repo_revision")
+    rm -rf "$SPVC_SRC"
+    git clone --filter=blob:none https://github.com/utmapp/SPIRV-Cross.git "$SPVC_SRC"
+    git -C "$SPVC_SRC" checkout --quiet "$SPVC_REV"
+    echo "==> Applying $(basename "$SPVC_PATCH") to SPIRV-Cross @ ${SPVC_REV:0:12}"
+    patch -d "$SPVC_SRC" -p1 --no-backup-if-mismatch < "$SPVC_PATCH"
+    mkdir -p "$OUT"
+    cp "$SPVC_PATCH" "$OUT/"
+    SPVC_ROOT="$SPVC_SRC"
+  fi
+  ( cd "$MVK_SRC" && ./fetchDependencies --macos ${SPVC_ROOT:+--spirv-cross-root "$SPVC_ROOT"} && make macos )
   MVK_DYLIB="$MVK_SRC/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
   [[ -f "$MVK_DYLIB" ]] || MVK_DYLIB="$MVK_SRC/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
   [[ -f "$MVK_DYLIB" ]] || { echo "error: MoltenVK build produced no libMoltenVK.dylib" >&2; exit 1; }
@@ -438,7 +484,7 @@ echo "==> Writing GPLv2 compliance files (COPYING + SOURCE.txt)"
 # carries exactly one source modification (the egl-helpers.c cast above) —
 # recorded in QEMU_PATCHES so SOURCE.txt discloses it, and published as a
 # patch-file asset (see PATCH_FILE above) on the release page.
-QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }${NOAPPNAP_PATCHED:+the App Nap opt-out patch (qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
+QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }${NOAPPNAP_PATCHED:+the App Nap opt-out patch (qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch on the release page); }${SUBREGION_PATCHED:+the HVF blob subregion patch (qemu-${QEMU_VERSION}-hvf-blob-subregion.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
 RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
   bash "$SCRIPT_DIR/qemu-bundle-license.sh" "$BUNDLE" "$WORK/qemu-${QEMU_VERSION}" "$QEMU_VERSION" \
     --target-list=aarch64-softmmu --enable-cocoa --enable-opengl --enable-virglrenderer \
