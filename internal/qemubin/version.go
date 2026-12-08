@@ -17,8 +17,10 @@ import "github.com/Benehiko/vee/internal/platform"
 // moves to QEMU 11.1.4 and runs DirectX 12 games over Venus: blobs map as
 // subregions under HVF, patched SPIRV-Cross emits MSL Metal accepts, and
 // MoltenVK keeps destroyed resources resident until earlier GPU work ends.
-// It also ships each bundled library's license.
-const PinnedVersion = "qemu-11.1.4-vee4"
+// It also ships each bundled library's license. vee5 patches virglrenderer
+// to read resource table entries under their lock, so multi-ring Venus
+// guests no longer lose their context.
+const PinnedVersion = "qemu-11.1.4-vee5"
 
 // releaseBaseURL is the GitHub Releases download base for vee-qemu assets.
 const releaseBaseURL = "https://github.com/Benehiko/vee/releases/download"
@@ -27,14 +29,14 @@ const releaseBaseURL = "https://github.com/Benehiko/vee/releases/download"
 // Populated when a release is built. An empty string means no asset is
 // published for that platform yet, so Ensure falls back to a system QEMU.
 //
-// These are the SHA-256 sums of the qemu-11.1.4-vee4 release assets. Each
+// These are the SHA-256 sums of the qemu-11.1.4-vee5 release assets. Each
 // bundle ships the QEMU binary plus the edk2/OVMF firmware under share/qemu, so
 // with a managed bundle vee needs neither a system QEMU nor an OVMF package.
 var Checksums = map[string]string{
-	"linux-amd64":   "788e4bde4c94a8a2b74d073c824315c4b857c3d169101cf640e7edab46dada0d",
-	"linux-arm64":   "d78ac1c1acdd6038a584393badb4b65a9e6a9f98a048935c611114041e93d077",
-	"darwin-arm64":  "9a31071e47c833bdd5a1c99135aa3b0f4baee2f3c1b0f4dd4eef032a88cbf172",
-	"windows-amd64": "35b5516fefacf234321d953d988b3756b7b7841bd033cf2a1a62d925cdda2544",
+	"linux-amd64":   "2dcc291ee0e3976f1fe6bb3d6b043a94447ad5e7ccf526ea276c22ca280c1e92",
+	"linux-arm64":   "2a100e58ff5b9145ddd2d09d79ab6eb8e0d3c6f879bb952cc99416895d9e3b8d",
+	"darwin-arm64":  "364ac40740ccfd8b161d0434bf869997915ae9c4c663046c6d93e470aff79af6",
+	"windows-amd64": "b6a56e07bbb71097da9e3a634c7ac2c11f18dc33f5775a7d5ec0057d1159b9e2",
 }
 
 // AssetName returns the release asset filename for the given os/arch pair. The
