@@ -200,6 +200,20 @@ jobs:
             build.log
             qemu-build/virglrenderer-src/build/meson-logs/meson-log.txt
 
+      - name: Fetch third-party sources
+        # The bundle ships LGPL libraries (glib, gnutls, nettle, gmp, ...).
+        # Attach the exact source tarball of every Homebrew component, as the
+        # keg SBOMs record them, so their sources sit next to the binaries.
+        run: |
+          set -euo pipefail
+          SRC=third-party-sources-darwin-arm64
+          mkdir -p "$SRC"
+          while read -r name url; do
+            curl -fsSL --retry 3 "$url" -o "$SRC/${name}-$(basename "${url%%\?*}")"
+          done < "dist/$SRC.txt"
+          tar cf "dist/$SRC.tar" "$SRC"
+          ( cd dist && shasum -a 256 "$SRC.tar" > "$SRC.tar.sha256" )
+
       - name: Show checksum
         run: cat dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
 
@@ -209,6 +223,8 @@ jobs:
           name: qemu-darwin-arm64
           path: |
             dist/*.tar.gz
+            dist/*.tar
+            dist/*.txt
             dist/*.sha256
             dist/*.patch
 
@@ -334,6 +350,15 @@ jobs:
             `vee-build-scripts.tar.gz` snapshots the exact build scripts and CI
             config that produced these bundles — the release page is
             self-contained; no repository archaeology needed to rebuild.
+
+            The macOS bundle also carries separately licensed libraries
+            (MoltenVK, SPIRV-Cross, virglrenderer, ANGLE, and Homebrew
+            libraries such as glib and gnutls). Their license texts are under
+            `share/licenses/<component>/`, indexed by
+            `share/licenses/THIRD-PARTY.md`, which also names the vee patches
+            applied to MoltenVK and SPIRV-Cross (attached here as `*.patch`).
+            `third-party-sources-darwin-arm64.tar` holds the exact source
+            tarball of every Homebrew library in that bundle.
 
             After publishing this release, update `internal/qemubin/version.go`:
             ```go
