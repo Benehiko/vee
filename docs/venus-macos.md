@@ -88,6 +88,23 @@ vee config mydesk --qemu-binary=
 The QEMU patch is a rebase of Lucas Amaral's series posted to qemu-devel in
 March 2026. Both forks are pinned to the commits UTM ships.
 
+### Licenses
+
+QEMU's GPLv2 text and source pointer are in `share/licenses/qemu/`. Every
+other component in the bundle is separately licensed: MoltenVK, SPIRV-Cross,
+SPIRV-Tools, cereal and Vulkan-Headers (Apache-2.0, BSD-3-Clause and MIT),
+virglrenderer and libepoxy (MIT), ANGLE (BSD), and the Homebrew libraries QEMU
+links, several of them LGPL (glib, gnutls, nettle, gmp, libunistring and
+others). `scripts/bundle-licenses-macos.sh` copies each component's license
+texts into `share/licenses/<component>/` and writes
+`share/licenses/THIRD-PARTY.md`, which lists every component's version,
+license, source and vee patch. MoltenVK and SPIRV-Cross carry vee patches;
+the patch files ship in `share/licenses/MoltenVK/patches/` and on the release
+page. The release also attaches `third-party-sources-darwin-arm64.tar`, the
+exact source tarball of each Homebrew library, as recorded in its keg's SBOM.
+ANGLE's Homebrew keg ships no license file, so vee keeps a copy in
+`scripts/licenses/angle/`.
+
 ## Known limitations
 
 - **Native Wayland Vulkan windows can stall.** A Vulkan client that talks

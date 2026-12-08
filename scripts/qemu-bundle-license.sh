@@ -97,9 +97,10 @@ binary. It is:
 
 ${PATCH_PARAGRAPH}
 
-(Bundled non-QEMU libraries — e.g. virglrenderer, ANGLE, MoltenVK on macOS, or
-the MinGW runtime on Windows — are separately licensed under permissive/LGPL
-terms; their licenses are shipped alongside this file.)
+Bundled non-QEMU libraries (virglrenderer, ANGLE, MoltenVK and the Homebrew
+libraries on macOS, or the MinGW runtime on Windows) are separately licensed
+under permissive or LGPL terms. On macOS their license texts are in
+share/licenses/<component>/, listed in share/licenses/THIRD-PARTY.md.
 
 The complete corresponding source is distributed from the same place as this
 bundle (GPLv2 section 3): the exact upstream tarball qemu-${QEMU_VERSION}.tar.xz

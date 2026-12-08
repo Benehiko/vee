@@ -424,6 +424,7 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   if [[ -f "$MVK_PATCH" ]]; then
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
+    MVK_PATCH_APPLIED="$MVK_PATCH"
     mkdir -p "$OUT"
     cp "$MVK_PATCH" "$OUT/"
   fi
@@ -465,6 +466,16 @@ if [[ -n "$MVK_DYLIB" ]]; then
 { "file_format_version": "1.0.0", "ICD": { "library_path": "../../../lib/libMoltenVK.dylib", "api_version": "1.2.0" } }
 JSON
 fi
+
+echo "==> Collecting third-party licenses"
+# Everything in lib/ besides QEMU is separately licensed; ship each license
+# text, and list each Homebrew source tarball for the release to attach.
+mkdir -p "$OUT"
+VIRGL_SRC="${VIRGL_SRC:-}" VIRGL_REF="${VIRGL_REF:-}" \
+MVK_SRC="${MVK_SRC:-}" MVK_REF="${MVK_REF:-}" \
+SPVC_SRC="${SPVC_ROOT:-}" SPVC_REV="${SPVC_REV:-}" \
+MVK_PATCH="${MVK_PATCH_APPLIED:-}" SPVC_PATCH="${SPVC_ROOT:+$SPVC_PATCH}" \
+  bash "$SCRIPT_DIR/bundle-licenses-macos.sh" "$BUNDLE" "$OUT/third-party-sources-darwin-arm64.txt"
 
 echo "==> Code signing (ad-hoc) with hypervisor entitlement"
 ENTITLEMENTS="$REPO_ROOT/internal/qemubin/qemu-entitlements.plist"
