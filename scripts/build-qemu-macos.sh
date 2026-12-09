@@ -437,10 +437,12 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   #
   # moltenvk-int64-atomic-min-max.patch reports shaderBufferInt64Atomics where
   # Metal has 64-bit atomic min and max (Apple9, or Apple8 with Mac2); it needs
-  # the matching SPIRV-Cross patch below.
+  # the matching SPIRV-Cross patch below. moltenvk-draw-indirect-count.patch
+  # implements vkCmdDraw*IndirectCount, which MoltenVK left empty.
   MVK_PATCH_APPLIED=""
   for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-draw-indirect-count.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
