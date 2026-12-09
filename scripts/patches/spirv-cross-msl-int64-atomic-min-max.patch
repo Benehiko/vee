@@ -1,0 +1,115 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): translate 64-bit atomic
+min and max on buffers to Metal.
+
+Metal on Apple9 GPUs, and on Apple8 GPUs that also support Mac2, has
+void atomic_max_explicit and atomic_min_explicit on device atomic_ulong,
+with memory_order_relaxed only. It has no other 64-bit atomic. Recent
+D3D12 games (Capcom RE Engine, for one) pack depth and an object ID into
+a 64-bit value and resolve visibility with InterlockedMax, which reaches
+SPIR-V as a 64-bit OpAtomicUMax whose result the shader ignores.
+
+A new option, supports_64bit_atomic_min_max, translates a 64-bit
+OpAtomicUMax or OpAtomicUMin on a storage, uniform or physical storage
+buffer when nothing reads the result. Every other 64-bit atomic still
+throws, with a message that names the unsupported case, so pipeline
+creation fails clearly instead of producing wrong code.
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index 7bebda9..eb9ed93 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -12477,6 +12477,29 @@ bool CompilerMSL::maybe_emit_array_assignment(uint32_t id_lhs, uint32_t id_rhs)
+ }
+ 
+ // Emits one of the atomic functions. In MSL, the atomic functions operate on pointers
++// True if any instruction other than the one defining id names it as an operand.
++// A literal operand that happens to equal id counts as a read, which errs on the safe side.
++bool CompilerMSL::is_id_read_after_definition(uint32_t id)
++{
++	uint32_t references = 0;
++	ir.for_each_typed_id<SPIRBlock>([&](uint32_t, SPIRBlock &block) {
++		for (auto &i : block.ops)
++		{
++			auto *words = stream(i);
++			for (uint32_t k = 0; k < i.length; k++)
++				if (words[k] == id)
++					references++;
++		}
++		for (auto &phi : block.phi_variables)
++			if (phi.local_variable == id)
++				references += 2;
++		if (block.condition == id || block.return_value == id)
++			references += 2;
++	});
++	// The defining instruction names id once, as its result.
++	return references > 1;
++}
++
+ void CompilerMSL::emit_atomic_func_op(uint32_t result_type, uint32_t result_id, const char *op, Op opcode,
+                                       uint32_t mem_order_1, uint32_t mem_order_2, bool has_mem_order_2, uint32_t obj, uint32_t op1,
+                                       bool op1_is_pointer, bool op1_is_literal, uint32_t op2)
+@@ -12498,7 +12521,38 @@ void CompilerMSL::emit_atomic_func_op(uint32_t result_type, uint32_t result_id,
+ 		use_native_image_atomic = false;
+ 
+ 	if (type.width == 64)
+-		SPIRV_CROSS_THROW("MSL currently does not support 64-bit atomics.");
++	{
++		// Metal has only void, relaxed 64-bit atomic min and max on device memory, and only for
++		// unsigned values. SPIR-V min and max return the old value, so translate them only when
++		// the shader never reads the result.
++		bool is_umin_umax = opcode == OpAtomicUMax || opcode == OpAtomicUMin;
++		bool on_buffer = ptr_type.storage == StorageClassStorageBuffer ||
++		                 ptr_type.storage == StorageClassPhysicalStorageBuffer ||
++		                 ptr_type.storage == StorageClassUniform;
++		if (!msl_options.supports_64bit_atomic_min_max)
++			SPIRV_CROSS_THROW("MSL currently does not support 64-bit atomics.");
++		if (!is_umin_umax || !on_buffer)
++			SPIRV_CROSS_THROW("MSL supports only 64-bit atomic UMin and UMax on buffers.");
++		if (is_id_read_after_definition(result_id))
++			SPIRV_CROSS_THROW("MSL 64-bit atomic min and max cannot return the original value.");
++
++		bool check_discard_64 = needs_frag_discard_checks();
++		if (check_discard_64)
++		{
++			statement("if (!", builtin_to_glsl(BuiltInHelperInvocation, StorageClassInput), ")");
++			begin_scope();
++		}
++		statement(opcode == OpAtomicUMax ? "atomic_max_explicit" : "atomic_min_explicit",
++		          "((device atomic_ulong*)&", to_enclosed_expression(obj), ", ", to_unpacked_expression(op1),
++		          ", memory_order_relaxed);");
++		if (check_discard_64)
++			end_scope();
++
++		// Nothing reads the result, but give it a defined value in case a later pass names it.
++		if (!pending_robust_buffer_atomic_result_id)
++			emit_op(result_type, result_id, "0ul", true);
++		return;
++	}
+ 
+ 	auto remapped_type = type;
+ 	remapped_type.basetype = expected_type;
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 25127c7..cc7dd1f 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -391,6 +391,12 @@ public:
+ 		// Add support to explicit pad out components.
+ 		bool pad_fragment_output_components = false;
+ 
++		// Metal on Apple9 GPUs (and Apple8 GPUs that also support Mac2) has 64-bit atomic min and
++		// max on device buffers: void atomic_max_explicit(device atomic_ulong *, ulong, memory_order_relaxed).
++		// When true, translate 64-bit OpAtomicUMax and OpAtomicUMin on buffers whose result the
++		// shader never reads. Every other 64-bit atomic still throws.
++		bool supports_64bit_atomic_min_max = false;
++
+ 		// Specifies whether the iOS target version supports the [[base_vertex]] and [[base_instance]] attributes.
+ 		bool ios_support_base_vertex_instance = false;
+ 
+@@ -1231,6 +1237,7 @@ protected:
+ 	uint32_t get_uint_type_id();
+ 	SPIRType &get_ubyte_type();
+ 	uint32_t get_ubyte_type_id();
++	bool is_id_read_after_definition(uint32_t id);
+ 	void emit_atomic_func_op(uint32_t result_type, uint32_t result_id, const char *op, Op opcode,
+ 	                         uint32_t mem_order_1, uint32_t mem_order_2, bool has_mem_order_2, uint32_t op0, uint32_t op1 = 0,
+ 	                         bool op1_is_pointer = false, bool op1_is_literal = false, uint32_t op2 = 0);

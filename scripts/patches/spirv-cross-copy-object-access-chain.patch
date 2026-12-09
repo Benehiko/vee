@@ -1,0 +1,24 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): keep the access-chain
+flag when OpCopyObject copies an access-chain pointer.
+
+The copy forwards the access chain's expression ("arr[i]") but not its
+access_chain flag. should_dereference() then treats the copy as a raw
+pointer, and a store through it comes out as "*arr[i] = x;", which Metal
+rejects with "indirection requires pointer operand". SPIR-V that
+vkd3d-proton builds for some DXIL compute shaders copies Workgroup pointers this way.
+
+diff --git a/spirv_glsl.cpp b/spirv_glsl.cpp
+index f9ce6cb..0d731d5 100644
+--- a/spirv_glsl.cpp
++++ b/spirv_glsl.cpp
+@@ -13329,6 +13329,10 @@ void CompilerGLSL::emit_instruction(const Instruction &instruction)
+ 			{
+ 				e.implied_read_expressions = rhs_expr->implied_read_expressions;
+ 				e.expression_dependencies = rhs_expr->expression_dependencies;
++				// A copied access chain pointer is still an access chain. Without this,
++				// should_dereference() emits "*arr[i]" for a store through the copy.
++				if (pointer)
++					e.access_chain = rhs_expr->access_chain;
+ 			}
+ 		}
+ 		break;
