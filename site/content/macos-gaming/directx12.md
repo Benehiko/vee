@@ -14,7 +14,7 @@ for how the Venus path itself works.
 
 - An Apple Silicon Mac on **macOS 26 or later**. Venus maps guest memory at 4K
   granularity, which Hypervisor.framework allows only from macOS 26.
-- vee's QEMU bundle **`qemu-11.1.0-vee4` or later**. vee downloads it on its
+- vee's QEMU bundle **`qemu-11.1.4-vee4` or later**. vee downloads it on its
   own. Earlier bundles abort DirectX 12 games with an `Invalid Resource`
   error (vee3), or ship no Venus render server at all (vee2 and older).
 - Disk space: Steam, Proton and the x86-64 root filesystem take about 15 GB
@@ -231,7 +231,7 @@ MoltenVK's output; start there.
   An x86-64 Mesa older than the guest's aarch64 Mesa can fail to talk to
   the render server.
 - **`Invalid Resource` in `qemu.log`, then the game exits.** The QEMU bundle
-  predates `qemu-11.1.0-vee4`. Update vee, then stop and start the VM.
+  predates `qemu-11.1.4-vee4`. Update vee, then stop and start the VM.
 - **`Shader library compile failed` in `qemu.log`.** MoltenVK could not turn
   one of the game's shaders into Metal, and the game loses its device.
   Report the shader in an issue with the log lines around the error.
