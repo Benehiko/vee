@@ -9,30 +9,38 @@
 #   sh build-fex-rpm.sh
 #   sudo dnf install ./fex-rpms/*.rpm
 #
-# The spec is Fedora's, pinned to SPEC_COMMIT, plus
-# scripts/patches/fedora-fex-emu-2612.patch from the vee repository.
+# The spec is Fedora's, pinned to SPEC_COMMIT, plus two patches from the vee
+# repository: scripts/patches/fedora-fex-emu-2612.patch for the spec, and
+# scripts/patches/fex-2612-syscall-user-dispatch.patch, which the spec
+# applies to FEX itself.
 set -eu
 
 OUT="${1:-$PWD/fex-rpms}"
 SPEC_COMMIT=6a162bd1312748ad6a1fecc1cf3fd0c01de3a037
-PATCH_URL="${PATCH_URL:-https://raw.githubusercontent.com/Benehiko/vee/main/scripts/patches/fedora-fex-emu-2612.patch}"
+PATCHES_URL="https://raw.githubusercontent.com/Benehiko/vee/main/scripts/patches"
+PATCH_URL="${PATCH_URL:-$PATCHES_URL/fedora-fex-emu-2612.patch}"
+FEX_PATCH_URL="${FEX_PATCH_URL:-$PATCHES_URL/fex-2612-syscall-user-dispatch.patch}"
 RELEASE="$(rpm -E %fedora)"
 
 command -v podman >/dev/null || { echo "install podman first: sudo dnf install -y podman" >&2; exit 1; }
 mkdir -p "$OUT"
 
-# PATCH_FILE uses a local copy of the patch instead of downloading it.
-PATCH_MOUNT=""
-[ -n "${PATCH_FILE:-}" ] && PATCH_MOUNT="-v $(realpath "$PATCH_FILE"):/patch:ro,Z"
+# PATCH_FILE and FEX_PATCH_FILE use local copies of the patches instead of
+# downloading them.
+MOUNTS=""
+[ -n "${PATCH_FILE:-}" ] && MOUNTS="-v $(realpath "$PATCH_FILE"):/patch:ro,Z"
+[ -n "${FEX_PATCH_FILE:-}" ] && MOUNTS="$MOUNTS -v $(realpath "$FEX_PATCH_FILE"):/fex-patch:ro,Z"
 
-# shellcheck disable=SC2086 # PATCH_MOUNT is empty or two words
-podman run --rm -v "$OUT:/out:Z" $PATCH_MOUNT -e SPEC_COMMIT="$SPEC_COMMIT" -e PATCH_URL="$PATCH_URL" \
-  "registry.fedoraproject.org/fedora:$RELEASE" sh -euc '
+# shellcheck disable=SC2086 # MOUNTS is empty or pairs of words
+podman run --rm -v "$OUT:/out:Z" $MOUNTS -e SPEC_COMMIT="$SPEC_COMMIT" -e PATCH_URL="$PATCH_URL" \
+  -e FEX_PATCH_URL="$FEX_PATCH_URL" "registry.fedoraproject.org/fedora:$RELEASE" sh -euc '
     dnf -y -q install git rpm-build rpmdevtools dnf-plugins-core patch curl python3-packaging >/dev/null
     git clone -q https://src.fedoraproject.org/rpms/fex-emu.git /src
     cd /src
     git checkout -q "$SPEC_COMMIT"
     if [ -f /patch ]; then patch -p1 < /patch; else curl -fsSL "$PATCH_URL" | patch -p1; fi
+    if [ -f /fex-patch ]; then cp /fex-patch fex-2612-syscall-user-dispatch.patch
+    else curl -fsSL -o fex-2612-syscall-user-dispatch.patch "$FEX_PATCH_URL"; fi
     T=/rpmbuild
     mkdir -p $T/SOURCES $T/SPECS
     cp -- * $T/SOURCES/

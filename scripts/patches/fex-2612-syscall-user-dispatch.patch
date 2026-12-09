@@ -1,0 +1,220 @@
+Emulate Syscall User Dispatch in FEX-2612.
+
+Wine traps raw syscalls that Windows code makes, such as copy protection
+calling the NT kernel directly, with prctl(PR_SET_SYSCALL_USER_DISPATCH).
+FEX-2612 passes that prctl to the host kernel, which refuses it, so Wine
+runs without the trap and logs "could not enable syscall user dispatch".
+A raw Windows syscall then reaches FEX as a Linux syscall with the wrong
+number.
+
+This patch emulates the prctl per thread, as Linux does: syscalls whose
+return address falls outside the allowed range, while the selector byte
+says BLOCK, raise SIGSYS (si_code SYS_USER_DISPATCH) instead of running.
+The handler sees the address past the syscall in RIP and the syscall
+number in RAX, as on Linux, since Wine's handler derives the caller's
+return address from that RIP. The selector is read before the RIP is
+reconstructed, so syscalls made while it allows them cost one byte read.
+
+It also stops the raw NZCV bytes of the flag state from being ORed into
+reserved EFLAGS bits 24 to 31 in signal frames.
+
+Modelled on https://github.com/StonkGuy/FEX/pull/24, which targets a fork
+of FEX-2610 with other changes it depends on.
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 1946dc9..cbfceb5 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -201,8 +201,13 @@ uint32_t ContextImpl::ReconstructCompactedEFLAGS(FEXCore::Core::InternalThreadSt
+     case X86State::RFLAG_SF_RAW_LOC:
+     case X86State::RFLAG_OF_RAW_LOC:
+     case X86State::RFLAG_DF_RAW_LOC:
++    case X86State::RFLAG_NZCV_LOC:
++    case X86State::RFLAG_NZCV_1_LOC:
++    case X86State::RFLAG_NZCV_2_LOC:
++    case X86State::RFLAG_NZCV_3_LOC:
+       // Intentionally do nothing.
+-      // These contain multiple bits which can corrupt other members when compacted.
++      // These contain multiple bits which can corrupt other members when compacted. The NZCV bytes hold the packed
++      // SF/ZF/CF/OF handled below; ORing them in raw would set reserved EFLAGS bits 24 to 31.
+       break;
+     default: EFLAGS |= uint32_t {Frame->State.flags[i]} << i; break;
+     }
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
+index a7dcd12..0b9c5b3 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.cpp
+@@ -314,6 +314,61 @@ void SeccompEmulator::DeserializeFilters(FEXCore::Core::CpuStateFrame* Frame, in
+   close(FD);
+ }
+ 
++#ifndef SYSCALL_DISPATCH_FILTER_ALLOW
++#define SYSCALL_DISPATCH_FILTER_ALLOW 0
++#define SYSCALL_DISPATCH_FILTER_BLOCK 1
++#endif
++
++SeccompEmulator::ExecuteFilterResult
++SeccompEmulator::ExecuteSyscallUserDispatch(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC, uint64_t SyscallNumber) {
++  // Linux's syscall_user_dispatch(). The kernel compares the address the syscall returns to, which is past the
++  // two-byte syscall instruction (syscall, sysenter and int 0x80 are all two bytes).
++  auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
++  const auto& SUD = Thread->SyscallUserDispatch;
++
++  // Linux checks the allowed range before the selector, but an ALLOW selector permits the syscall either way.
++  // Reading the selector first skips the costlier RIP reconstruction for every syscall made while it allows them,
++  // which for Wine is every syscall its own code makes.
++  uint8_t State {SYSCALL_DISPATCH_FILTER_BLOCK};
++  if (SUD.Selector) {
++    // Faults abort FEX with a log message where Linux would raise SIGSEGV; either way the process ends.
++    (void)FaultSafeUserMemAccess::CopyFromUser(&State, reinterpret_cast<const void*>(SUD.Selector), sizeof(State));
++    if (State == SYSCALL_DISPATCH_FILTER_ALLOW) {
++      return {false, 0};
++    }
++  }
++
++  const uint64_t PostSyscallRIP = Thread->Thread->CTX->RestoreRIPFromHostPC(Frame->Thread, JITPC) + 2;
++  if (PostSyscallRIP - SUD.Offset < SUD.Length) {
++    return {false, 0};
++  }
++
++  if (State != SYSCALL_DISPATCH_FILTER_BLOCK) {
++    // Linux kills the process with SIGSYS for an invalid selector value.
++    KillProcess(Thread);
++    return {true, SyscallNumber};
++  }
++
++  siginfo_t Info {
++    .si_signo = SIGSYS,
++    .si_errno = 0,
++    .si_code = 2, // SYS_USER_DISPATCH
++  };
++  Info.si_call_addr = reinterpret_cast<void*>(PostSyscallRIP);
++  Info.si_syscall = static_cast<int>(SyscallNumber);
++  Info.si_arch = Is64BitMode() ? AUDIT_ARCH_X86_64 : AUDIT_ARCH_I386;
++
++  // The guest signal frame takes its RIP from the CPU state, which here still points at the syscall instruction.
++  // Linux enters the handler with the address past it and the syscall number in RAX (syscall_rollback()), and
++  // handlers such as Wine's derive the caller's return address from that RIP.
++  Frame->State.rip = PostSyscallRIP;
++  SignalDelegation->QueueSignal(::getpid(), ::gettid(), SIGSYS, &Info, true);
++
++  // The guest handler normally runs inside QueueSignal and its rt_sigreturn resumes elsewhere. If the signal was
++  // deferred instead, skip the syscall as the kernel does, leaving the number in RAX.
++  return {true, SyscallNumber};
++}
++
+ SeccompEmulator::ExecuteFilterResult
+ SeccompEmulator::ExecuteFilter(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC, FEX::HLE::SyscallArguments* Args) {
+   if (!HasFilter(Frame)) {
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.h
+index a4c7b70..a38d082 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.h
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Seccomp/SeccompEmulator.h
+@@ -61,6 +61,10 @@ public:
+   };
+   ExecuteFilterResult ExecuteFilter(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC, FEX::HLE::SyscallArguments* Args);
+ 
++  // Syscall User Dispatch, checked before the seccomp filters as Linux does. Lives here because it raises SIGSYS like
++  // SECCOMP_RET_TRAP.
++  ExecuteFilterResult ExecuteSyscallUserDispatch(FEXCore::Core::CpuStateFrame* Frame, uint64_t JITPC, uint64_t SyscallNumber);
++
+   bool HasFilter(FEXCore::Core::CpuStateFrame* Frame) const {
+     auto Thread = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame);
+     return !Thread->Filters.empty();
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
+index a7a432b..f4df0ce 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls.cpp
+@@ -835,6 +835,14 @@ void SyscallHandler::HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame, uint
+     Thread->Thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RAX] = Result & Mask;
+   };
+ 
++  if (FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame)->SyscallUserDispatch.Enabled) [[unlikely]] {
++    const auto Result = SeccompEmulator.ExecuteSyscallUserDispatch(Frame, JITPC, GetArg(Is64Bit, Frame, 0));
++    if (Result.EarlyReturn) {
++      SetResult(Frame, Result.Result);
++      return;
++    }
++  }
++
+   if (SeccompEmulator.HasFilter(Frame)) {
+     FEX::HLE::SyscallArguments Args {
+       .Argument =
+@@ -969,6 +977,9 @@ void SyscallHandler::UnlockAfterFork(FEXCore::Core::InternalThreadState* LiveThr
+     // Code maps are closed upon fork in the child
+     FM.SetProtectedCodeMapFD(-1);
+ 
++    // Syscall User Dispatch is not inherited by a forked child.
++    FEX::HLE::ThreadManager::GetStateObjectFromFEXCoreThread(LiveThread)->SyscallUserDispatch = {};
++
+     VMATracking.Mutex.StealAndDropActiveLocks();
+     CodeCachePatchingMutex.StealAndDropActiveLocks();
+   } else {
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
+index 068fee2..65b6d49 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/Syscalls/Thread.cpp
+@@ -484,6 +484,11 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
+                           uint64_t Result {};
+ #ifndef PR_GET_AUXV
+ #define PR_GET_AUXV 0x41555856
++#endif
++#ifndef PR_SET_SYSCALL_USER_DISPATCH
++#define PR_SET_SYSCALL_USER_DISPATCH 59
++#define PR_SYS_DISPATCH_OFF 0
++#define PR_SYS_DISPATCH_ON 1
+ #endif
+                           switch (option) {
+                           case PR_SET_SECCOMP: {
+@@ -500,6 +505,31 @@ void RegisterThread(FEX::HLE::SyscallHandler* Handler) {
+                             return FEX::HLE::_SyscallHandler->SeccompEmulator.Handle(Frame, Operation, 0, reinterpret_cast<void*>(arg3));
+                           }
+                           case PR_GET_SECCOMP: return FEX::HLE::_SyscallHandler->SeccompEmulator.GetSeccomp(Frame);
++                          case PR_SET_SYSCALL_USER_DISPATCH: {
++                            // Linux's task_set_syscall_user_dispatch().
++                            auto& SUD = FEX::HLE::ThreadManager::GetStateObjectFromCPUState(Frame)->SyscallUserDispatch;
++                            switch (arg2) {
++                            case PR_SYS_DISPATCH_OFF:
++                              if (arg3 || arg4 || arg5) {
++                                return -EINVAL;
++                              }
++                              SUD = {};
++                              return 0;
++                            case PR_SYS_DISPATCH_ON:
++                              if (arg3 && arg3 + arg4 <= arg3) {
++                                return -EINVAL;
++                              }
++                              if (arg5 && arg5 >= SyscallHandler::TASK_MAX_64BIT) {
++                                return -EFAULT;
++                              }
++                              SUD.Offset = arg3;
++                              SUD.Length = arg4;
++                              SUD.Selector = arg5;
++                              SUD.Enabled = true;
++                              return 0;
++                            default: return -EINVAL;
++                            }
++                          }
+                           case PR_GET_AUXV: {
+                             if (arg4 || arg5) {
+                               return -EINVAL;
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.h b/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.h
+index 0f45cf6..53fa854 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.h
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/ThreadManager.h
+@@ -90,6 +90,15 @@ struct ThreadStateObject : public FEXCore::Allocator::FEXAllocOperators {
+   fextl::vector<FEX::HLE::SeccompFilterInfo*> Filters {};
+   std::atomic<bool> PrctlSetPending {false};
+ 
++  // Syscall User Dispatch (prctl(PR_SET_SYSCALL_USER_DISPATCH)). Emulated, never passed to the host kernel, whose
++  // dispatch would apply to FEX's own syscalls. Per thread as in Linux: not inherited by clone or fork.
++  struct {
++    uint64_t Offset;
++    uint64_t Length;
++    uint64_t Selector;
++    bool Enabled;
++  } SyscallUserDispatch {};
++
+   // personality emulation.
+   uint32_t persona {};
+ 
