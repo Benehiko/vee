@@ -47,9 +47,12 @@ If it reports only `llvmpipe`, the guest fell back to software Vulkan; see
 
 Fedora packages FEX and an x86-64 Fedora root filesystem for it, but only up
 to FEX 2604. This guide was tested with FEX 2612, which also fixes bugs in
-FEX's Vulkan thunk, so rebuild Fedora's package at 2612 with vee's script. It
-builds in a container of the guest's Fedora release and takes about 15
-minutes. Run these in the guest (`vee ssh gamer`):
+FEX's Vulkan thunk, so rebuild Fedora's package at 2612 with vee's script.
+The script also patches FEX to support Syscall User Dispatch, which Wine uses
+to catch copy protection that calls the Windows kernel directly; without it,
+such games crash seconds after they start. It builds in a container of the
+guest's Fedora release and takes about 15 minutes. Run these in the guest
+(`vee ssh gamer`):
 
 ```sh
 sudo dnf install -y podman fex-emu-rootfs-fedora erofs-utils
@@ -57,7 +60,7 @@ curl -fsSLO https://raw.githubusercontent.com/Benehiko/vee/main/scripts/build-fe
 sh build-fex-rpm.sh
 sudo dnf install -y ./fex-rpms/fex-emu-2612*.rpm ./fex-rpms/fex-emu-filesystem-2612*.rpm \
   ./fex-rpms/fex-emu-utils-2612*.rpm ./fex-rpms/fex-emu-thunks-2612*.rpm
-rpm -q fex-emu                                 # fex-emu-2612-0.vee1.fc45.aarch64
+rpm -q fex-emu                                 # fex-emu-2612-0.vee2.fc45.aarch64
 ```
 
 If `qemu-user-static` is installed, its handlers claim x86 binaries before
@@ -283,3 +286,13 @@ MoltenVK's output; start there.
 - **`CmdDrawIndirect with geometry shader is not yet supported` in
   `qemu.log`.** MoltenVK skips those draws, so some effects are missing. The
   game keeps running.
+- **The game crashes within seconds, and the Proton log (`PROTON_LOG=1`)
+  shows `could not enable syscall user dispatch`.** FEX lacks vee's Syscall
+  User Dispatch patch, so copy protection that calls the Windows kernel
+  directly breaks. Rebuild FEX with step 2's script and check that
+  `rpm -q fex-emu` reports `0.vee2` or later.
+- **"Unsupported graphics card" naming
+  `AtomicInt64OnDescriptorHeapResourceSupported`.** The game needs 64-bit
+  atomic operations in shaders, which Metal, and so MoltenVK, does not
+  provide. No setting works around it. Recent Capcom RE Engine games, such as
+  Onimusha: Way of the Sword, stop here.

@@ -5,9 +5,10 @@ scripts/build-fex-rpm.sh checks out. FEX-2612 brings Vulkan thunk fixes
 over the 2603/2604 packages.
 The external refs match the FEX-2612 submodules; FEX-2606 folded
 FEXInterpreter into FEX, so the old name stays as a symlink.
+Patch100 is scripts/patches/fex-2612-syscall-user-dispatch.patch, which
+build-fex-rpm.sh places next to the spec; %autopatch applies it after the
+bundled libraries are unpacked.
 
-diff --git a/fex-emu.spec b/fex-emu.spec
-index a84eefd..c79d9ce 100644
 --- a/fex-emu.spec
 +++ b/fex-emu.spec
 @@ -32,8 +32,8 @@
@@ -17,11 +18,20 @@ index a84eefd..c79d9ce 100644
 -Version:    2604%{?commit:^%{date}git%{commit}}
 -Release:    %autorelease
 +Version:    2612%{?commit:^%{date}git%{commit}}
-+Release:    0.vee1%{?dist}
++Release:    0.vee2%{?dist}
  Summary:    Fast usermode x86 and x86-64 emulator for ARM64
  
  # FEX itself is MIT, see below for the bundled libraries
-@@ -74,9 +74,9 @@ local externals = {
+@@ -46,6 +46,8 @@
+ Source0:    %{forgeurl}/archive/%{srcname}-%{version}/%{srcname}-%{srcname}-%{version}.tar.gz
+ %endif
+ Source1:    README.fedora
++# Syscall User Dispatch, which Wine needs to catch raw syscalls from Windows code
++Patch100:   fex-2612-syscall-user-dispatch.patch
+ 
+ # The sysroot is built using build-fex-sysroot.sh, which downloads Fedora RPMs
+ # for x86_64, repacks them into the sysroot tarball, and extracts licensing
+@@ -74,9 +76,9 @@
    { name="drm-headers",     ref="3e49836",   owner="FEX-Emu",        package="kernel",                      version="6.17",     license="GPL-2.0-only"},
    { name="jemalloc",        ref="8436195",   owner="FEX-Emu",        path="jemalloc_glibc",                 version="5.3.0",    license="MIT"},
    { name="range-v3",        ref="ca1388fb9", owner="ericniebler",                                           version="0.12.0",   license="BSL-1.0 AND BSD-3-Clause AND MIT"},
@@ -34,7 +44,16 @@ index a84eefd..c79d9ce 100644
    { name="unordered_dense", ref="3234af2",   owner="martinus",                                                                  license="MIT"},
    { name="zydis",           ref="9bfadd6",   owner="zyantific",                                                                 license="MIT"},
  }
-@@ -277,6 +277,9 @@ sed -i FEXCore/Source/CMakeLists.txt \
+@@ -223,7 +225,7 @@
+ %{lua: print_setup_externals()}
+ 
+ # This is done after so we can patch the bundled libraries if needed
+-#autopatch -p1
++%autopatch -p1
+ 
+ # Ensure library soversion is set
+ sed -i FEXCore/Source/CMakeLists.txt \
+@@ -277,6 +279,9 @@
  install -Ddpm0755 %{buildroot}%{_datadir}/fex-emu/RootFS/
  install -Ddpm0755 %{buildroot}%{_datadir}/fex-emu/overlays/
  
@@ -44,10 +63,13 @@ index a84eefd..c79d9ce 100644
  %if %{with thunks}
  %if %{with integration}
  # This is for running tests only (and gets installed into the wrong libdir)
-@@ -338,4 +341,5 @@ fi
+@@ -338,4 +343,8 @@
  %endif
  
  %changelog
 -%autochangelog
++* Wed Dec 09 2026 vee - 2612-0.vee2
++- Emulate Syscall User Dispatch so Wine can catch raw syscalls from Windows code
++
 +* Tue Dec 08 2026 vee - 2612-0.vee1
 +- Rebuild at FEX-2612 for the Vulkan thunk fixes
