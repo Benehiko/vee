@@ -14,9 +14,10 @@ for how the Venus path itself works.
 
 - An Apple Silicon Mac on **macOS 26 or later**. Venus maps guest memory at 4K
   granularity, which Hypervisor.framework allows only from macOS 26.
-- vee's QEMU bundle **`qemu-11.1.4-vee4` or later**. vee downloads it on its
-  own. Earlier bundles abort DirectX 12 games with an `Invalid Resource`
-  error (vee3), or ship no Venus render server at all (vee2 and older).
+- vee's QEMU bundle **`qemu-11.1.4-vee5` or later**. vee downloads it on its
+  own. Earlier bundles lose the Vulkan context partway through a game
+  (vee4), abort DirectX 12 games with an `Invalid Resource` error (vee3), or
+  ship no Venus render server at all (vee2 and older).
 - Disk space: Steam, Proton and the x86-64 root filesystem take about 15 GB
   before any game; Elden Ring takes another 70 GB.
 
@@ -25,7 +26,7 @@ for how the Venus path itself works.
 Games want memory and cores. Give the VM most of what the Mac can spare:
 
 ```sh
-vee create gamer --template desktop --distro fedora \
+vee create gamer --template desktop --distro fedora --distro-version 45 \
   --gpu-mode virtio --gpu-venus --cpus 8 --memory 32G
 vee wait gamer --cloud-init
 vee stop gamer && vee start gamer        # boot into the desktop
@@ -44,11 +45,19 @@ If it reports only `llvmpipe`, the guest fell back to software Vulkan; see
 
 ## 2. Install FEX-Emu
 
-Fedora packages FEX and an x86-64 Fedora root filesystem for it. Run these in
-the guest (`vee ssh gamer`):
+Fedora packages FEX and an x86-64 Fedora root filesystem for it, but only up
+to FEX 2604. This guide was tested with FEX 2612, which also fixes bugs in
+FEX's Vulkan thunk, so rebuild Fedora's package at 2612 with vee's script. It
+builds in a container of the guest's Fedora release and takes about 15
+minutes. Run these in the guest (`vee ssh gamer`):
 
 ```sh
-sudo dnf install -y fex-emu fex-emu-utils fex-emu-thunks fex-emu-rootfs-fedora-42 erofs-utils
+sudo dnf install -y podman fex-emu-rootfs-fedora erofs-utils
+curl -fsSLO https://raw.githubusercontent.com/Benehiko/vee/main/scripts/build-fex-rpm.sh
+sh build-fex-rpm.sh
+sudo dnf install -y ./fex-rpms/fex-emu-2612*.rpm ./fex-rpms/fex-emu-filesystem-2612*.rpm \
+  ./fex-rpms/fex-emu-utils-2612*.rpm ./fex-rpms/fex-emu-thunks-2612*.rpm
+rpm -q fex-emu                                 # fex-emu-2612-0.vee1.fc45.aarch64
 ```
 
 If `qemu-user-static` is installed, its handlers claim x86 binaries before
@@ -71,24 +80,36 @@ filesystem into your home directory and install the x86-64 Mesa that matches
 the guest's:
 
 ```sh
-R=~/.fex-emu/RootFS/Fedora_42
+R=~/.fex-emu/RootFS/Fedora_45
 mkdir -p ~/.fex-emu/RootFS
 fsck.erofs --extract=$R --no-preserve /usr/share/fex-emu/RootFS/default.erofs
-echo '{"Config": {"RootFS": "Fedora_42"}}' > ~/.fex-emu/Config.json
+echo '{"Config": {"RootFS": "Fedora_45"}}' > ~/.fex-emu/Config.json
 
 mkdir -p /tmp/mesa-x86 && cd /tmp/mesa-x86
 dnf download --forcearch=x86_64 --arch=x86_64 \
   mesa-vulkan-drivers mesa-filesystem libdrm \
   libwayland-client libwayland-server libwayland-cursor libwayland-egl
+chmod -R u+w $R
+rmdir $R/home
 for p in *.rpm; do (cd $R && rpm2cpio /tmp/mesa-x86/$p | cpio -idmu --quiet); done
+chmod -R a-w $R
 ```
+
+The image unpacks read-only, so the copy needs write access, and the last
+line takes it away again. FEX overlays the root filesystem on the guest's own
+files, so remove the empty `/home` the image ships: with it in place, Steam's
+container creates its folders inside the copy instead of your home directory,
+and Steam and games then see empty copies of their own folders and fail to
+find installed games.
 
 Confirm that an x86-64 program sees Venus:
 
 ```sh
 dnf download --forcearch=x86_64 --arch=x86_64 vulkan-tools
 mkdir vt && (cd vt && rpm2cpio ../vulkan-tools-*.rpm | cpio -idm --quiet)
-FEXInterpreter vt/usr/bin/vulkaninfo --summary | grep deviceName
+FEXInterpreter vt/usr/bin/vulkaninfo --summary | grep -E 'deviceName|driverInfo'
+#   deviceName = Virtio-GPU Venus (Apple M4 Max)
+#   driverInfo = Mesa 26.2.8                   (same as: rpm -q mesa-vulkan-drivers)
 ```
 
 ## 4. Install Steam
@@ -188,17 +209,28 @@ Restart Steam, open the game's **Properties → Compatibility**, and pick
 ## 6. Launch the game
 
 In the game's **Properties → General → Launch options**, steer DXVK and
-vkd3d-proton to the Venus device; otherwise they can pick the software
-`llvmpipe` device that Mesa also offers:
+vkd3d-proton to the Venus device, and pin vkd3d-proton's feature level:
 
 ```
-VKD3D_FILTER_DEVICE_NAME=Venus DXVK_FILTER_DEVICE_NAME=Venus %command%
+VKD3D_FILTER_DEVICE_NAME=Venus DXVK_FILTER_DEVICE_NAME=Venus VKD3D_FEATURE_LEVEL=12_0 %command%
 ```
+
+Without the two filters, DXVK and vkd3d-proton can pick the software
+`llvmpipe` device that Mesa also offers. Without `VKD3D_FEATURE_LEVEL`,
+vkd3d-proton under FEX now and then reports that the device lacks feature
+level 12_0, and a game that requires it crashes during startup.
 
 Start the game from Steam. The first launch compiles every shader through
-MoltenVK and takes minutes; later launches reuse the cache. Then lower the
-graphics settings to their minimum: the CPU, not the GPU, limits the frame
-rate under FEX.
+MoltenVK and takes minutes; later launches reuse the cache. The CPU, not the
+GPU, limits the frame rate under FEX: most of each frame goes to translating
+the game's Vulkan calls, so the amount of scenery drawn matters far more than
+the resolution. In Elden Ring on an M4 Max, 1920x1080 at the **Low** preset
+runs at about 17 fps, and 1280x720 at half render scale gains less than a
+frame per second. Cutting draw distance and grass density below what the Low
+preset allows, which takes a mod, raises the same scene to about 25 fps. The
+guest desktop costs a little too: a full-resolution 120 Hz desktop on a
+Retina display runs the game about 1.5 fps slower than a 2048x1152 desktop
+at 60 Hz.
 
 To play with a controller, see [Game controllers]({{< relref "controllers" >}}).
 
@@ -213,9 +245,9 @@ vee stop gamer && vee start gamer
 ```
 
 The guest desktop then takes the screen's full resolution. In the game, pick
-**Fullscreen** at a low resolution such as 1280x720 rather than **Borderless**:
-Proton scales a full-screen game up to the screen, so the game keeps
-rendering few pixels, while borderless renders at the desktop's resolution.
+**Fullscreen** at a resolution such as 1920x1080 rather than **Borderless**:
+Proton scales a full-screen game up to the screen, so the game renders the
+pixels you chose, while borderless renders at the desktop's resolution.
 
 The desktop template gives the VM a sound card that plays through the Mac.
 If a game is silent, check that the VM has one (`vee config gamer --audio`,
@@ -232,6 +264,14 @@ MoltenVK's output; start there.
   the render server.
 - **`Invalid Resource` in `qemu.log`, then the game exits.** The QEMU bundle
   predates `qemu-11.1.4-vee4`. Update vee, then stop and start the VM.
+- **`failed to look up object` or `failed to set reply stream: invalid
+  res_id` in `qemu.log`, then the game loses its device.** The QEMU bundle
+  predates `qemu-11.1.4-vee5`. Update vee, then stop and start the VM. On an
+  older bundle, `VN_PERF=no_multi_ring` in the launch options avoids it.
+- **The game slows down the longer you play.** Check the guest for Windows
+  processes left over from earlier sessions (`ps -eo pcpu,comm | grep
+  '\.exe'` while no game runs). A `winedevice.exe` that outlives its game can
+  spin at full speed on a core; end them before you start the game again.
 - **`Shader library compile failed` in `qemu.log`.** MoltenVK could not turn
   one of the game's shaders into Metal, and the game loses its device.
   Report the shader in an issue with the log lines around the error.

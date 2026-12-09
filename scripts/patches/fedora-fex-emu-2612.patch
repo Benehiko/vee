@@ -1,0 +1,53 @@
+Rebuild Fedora's fex-emu at FEX-2612 for vee gaming guests.
+
+Applies to https://src.fedoraproject.org/rpms/fex-emu at the commit that
+scripts/build-fex-rpm.sh checks out. FEX-2612 brings Vulkan thunk fixes
+over the 2603/2604 packages.
+The external refs match the FEX-2612 submodules; FEX-2606 folded
+FEXInterpreter into FEX, so the old name stays as a symlink.
+
+diff --git a/fex-emu.spec b/fex-emu.spec
+index a84eefd..c79d9ce 100644
+--- a/fex-emu.spec
++++ b/fex-emu.spec
+@@ -32,8 +32,8 @@
+ %bcond x86_debug 0
+ 
+ Name:       fex-emu
+-Version:    2604%{?commit:^%{date}git%{commit}}
+-Release:    %autorelease
++Version:    2612%{?commit:^%{date}git%{commit}}
++Release:    0.vee1%{?dist}
+ Summary:    Fast usermode x86 and x86-64 emulator for ARM64
+ 
+ # FEX itself is MIT, see below for the bundled libraries
+@@ -74,9 +74,9 @@ local externals = {
+   { name="drm-headers",     ref="3e49836",   owner="FEX-Emu",        package="kernel",                      version="6.17",     license="GPL-2.0-only"},
+   { name="jemalloc",        ref="8436195",   owner="FEX-Emu",        path="jemalloc_glibc",                 version="5.3.0",    license="MIT"},
+   { name="range-v3",        ref="ca1388fb9", owner="ericniebler",                                           version="0.12.0",   license="BSL-1.0 AND BSD-3-Clause AND MIT"},
+-  { name="rpmalloc",        ref="1f6fb49",   owner="FEX-Emu",                                               version="1.3.0",    license="MIT"},
+-  { name="Vulkan-Headers",  ref="450bd22",   owner="KhronosGroup",   package="vulkan-headers",              version="1.4.337",  license="Apache-2.0"},
+-  { name="vixl",            ref="5f41844",   owner="FEX-Emu",                                                                   license="MIT"},
++  { name="rpmalloc",        ref="ed22744",   owner="FEX-Emu",                                               version="1.3.0",    license="MIT"},
++  { name="Vulkan-Headers",  ref="ee2ec5f",   owner="KhronosGroup",   package="vulkan-headers",              version="1.4.362",  license="Apache-2.0"},
++  { name="vixl",            ref="6561d40",   owner="FEX-Emu",                                                                   license="MIT"},
+   { name="unordered_dense", ref="3234af2",   owner="martinus",                                                                  license="MIT"},
+   { name="zydis",           ref="9bfadd6",   owner="zyantific",                                                                 license="MIT"},
+ }
+@@ -277,6 +277,9 @@ sed -i FEXCore/Source/CMakeLists.txt \
+ install -Ddpm0755 %{buildroot}%{_datadir}/fex-emu/RootFS/
+ install -Ddpm0755 %{buildroot}%{_datadir}/fex-emu/overlays/
+ 
++# FEX-2606 folded FEXInterpreter into FEX; keep the old name for scripts
++ln -s FEX %{buildroot}%{_bindir}/FEXInterpreter
++
+ %if %{with thunks}
+ %if %{with integration}
+ # This is for running tests only (and gets installed into the wrong libdir)
+@@ -338,4 +341,5 @@ fi
+ %endif
+ 
+ %changelog
+-%autochangelog
++* Tue Dec 08 2026 vee - 2612-0.vee1
++- Rebuild at FEX-2612 for the Vulkan thunk fixes
