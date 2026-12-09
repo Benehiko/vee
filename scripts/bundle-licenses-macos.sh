@@ -23,6 +23,7 @@
 #   MVK_SRC, MVK_REF       utmapp/MoltenVK checkout (after fetchDependencies)
 #   SPVC_SRC, SPVC_REV     patched SPIRV-Cross checkout MoltenVK was built with
 #   MVK_PATCH, SPVC_PATCH  patch files applied to MoltenVK and SPIRV-Cross
+#                          (space-separated when there is more than one)
 set -euo pipefail
 
 BUNDLE="${1:?bundle dir}"
@@ -161,16 +162,16 @@ if [[ -n "${MVK_SRC:-}" ]]; then
   done
   copy_licenses MoltenVK "$MVK_SRC" ${deps[@]+"${deps[@]}"}
   mvk_mod="none"
-  [[ -n "${MVK_PATCH:-}" ]] && mvk_mod="$(basename "$MVK_PATCH")"
+  [[ -n "${MVK_PATCH:-}" ]] && mvk_mod="$(for p in $MVK_PATCH; do basename "$p"; done | paste -sd, - | sed 's/,/, /g')"
   spvc_mod="none"
-  [[ -n "${SPVC_PATCH:-}" ]] && spvc_mod="$(basename "$SPVC_PATCH")"
+  [[ -n "${SPVC_PATCH:-}" ]] && spvc_mod="$(for p in $SPVC_PATCH; do basename "$p"; done | paste -sd, - | sed 's/,/, /g')"
   ROWS+=("| MoltenVK | utmapp/MoltenVK@${MVK_REF:-unknown} | Apache-2.0 | https://github.com/utmapp/MoltenVK | $mvk_mod |")
   ROWS+=("| SPIRV-Cross (in MoltenVK) | utmapp/SPIRV-Cross@${SPVC_REV:-unknown} | Apache-2.0 | https://github.com/utmapp/SPIRV-Cross | $spvc_mod |")
   ROWS+=("| SPIRV-Tools (in MoltenVK) | MoltenVK pin | Apache-2.0 | https://github.com/KhronosGroup/SPIRV-Tools | none |")
   ROWS+=("| cereal (in MoltenVK) | MoltenVK pin | BSD-3-Clause | https://github.com/USCiLab/cereal | none |")
   ROWS+=("| Vulkan-Headers (in MoltenVK) | MoltenVK pin | Apache-2.0 OR MIT | https://github.com/KhronosGroup/Vulkan-Headers | none |")
   mkdir -p "$LIC_ROOT/MoltenVK/patches"
-  for p in "${MVK_PATCH:-}" "${SPVC_PATCH:-}"; do
+  for p in ${MVK_PATCH:-} ${SPVC_PATCH:-}; do
     [[ -n "$p" && -f "$p" ]] && cp "$p" "$LIC_ROOT/MoltenVK/patches/"
   done
 fi

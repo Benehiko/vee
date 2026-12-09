@@ -1,0 +1,80 @@
+MoltenVK (utmapp fork): report shaderBufferInt64Atomics where Metal has
+64-bit atomic min and max.
+
+Apple9 GPUs, and Apple8 GPUs that also support Mac2, have void, relaxed
+atomic_min and atomic_max on device atomic_ulong. Report
+shaderBufferInt64Atomics there and turn on SPIRV-Cross's
+supports_64bit_atomic_min_max for graphics and compute pipelines.
+vkd3d-proton then reports D3D12 AtomicInt64OnDescriptorHeapResourceSupported,
+which RE Engine games require.
+
+This reports more than Metal provides: add, exchange, compare-exchange
+and the bitwise 64-bit atomics stay unsupported, and a shader that uses
+one fails to build its pipeline with a SPIRV-Cross error. Set
+MVK_CONFIG_INT64_ATOMIC_MIN_MAX=0 to report the feature as absent.
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index 6d960149..ab48347f 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -411,6 +411,14 @@ public:
+ 	/** Returns whether argument buffers are in use. */
+ 	bool isUsingMetalArgumentBuffers() const { return _isUsingMetalArgumentBuffers; }
+ 
++	/**
++	 * Returns whether shaders may use 64-bit atomic min and max on buffers. Metal offers only
++	 * void, relaxed atomic_min/atomic_max on device atomic_ulong, on Apple9 GPUs and on Apple8
++	 * GPUs that also support Mac2. SPIRV-Cross translates those and rejects every other 64-bit
++	 * atomic when the pipeline is built. Set MVK_CONFIG_INT64_ATOMIC_MIN_MAX=0 to turn it off.
++	 */
++	bool supports64BitAtomicMinMax() const;
++
+ 	/** Returns whether or not vertex instancing can be used to implement multiview. */
+ 	bool canUseInstancingForMultiview() { return _metalFeatures.layeredRendering; }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index e451619c..b071180d 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -134,6 +134,12 @@ MVKMTLDeviceCapabilities::MVKMTLDeviceCapabilities(id<MTLDevice> mtlDev) {
+ 
+ #define supportsMTLGPUFamily(gpuFam)  _gpuCapabilities.supports ##gpuFam
+ 
++bool MVKPhysicalDevice::supports64BitAtomicMinMax() const {
++	const char* env = getenv("MVK_CONFIG_INT64_ATOMIC_MIN_MAX");
++	if (env && env[0] == '0') { return false; }
++	return supportsMTLGPUFamily(Apple9) || (supportsMTLGPUFamily(Apple8) && supportsMTLGPUFamily(Mac2));
++}
++
+ VkResult MVKPhysicalDevice::getExtensionProperties(const char* pLayerName, uint32_t* pCount, VkExtensionProperties* pProperties) {
+ 	return _supportedExtensions.getProperties(pCount, pProperties);
+ }
+@@ -171,7 +177,7 @@ void MVKPhysicalDevice::getFeatures(VkPhysicalDeviceFeatures2* features) {
+ 		.storageBuffer8BitAccess = true,
+ 		.uniformAndStorageBuffer8BitAccess = true,
+ 		.storagePushConstant8 = true,
+-		.shaderBufferInt64Atomics = false,
++		.shaderBufferInt64Atomics = supports64BitAtomicMinMax(),
+ 		.shaderSharedInt64Atomics = false,
+ 		.shaderFloat16 = true,
+ 		.shaderInt8 = true,
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index c3a85610..0994f0e4 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -2438,6 +2438,7 @@ void MVKGraphicsPipeline::initShaderConversionConfig(SPIRVToMSLConversionConfigu
+     shaderConfig.options.mslOptions.r32ui_linear_texture_alignment = (uint32_t)_device->getVkFormatTexelBufferAlignment(VK_FORMAT_R32_UINT, this);
+ 	shaderConfig.options.mslOptions.texture_buffer_native = true;
+ 	shaderConfig.options.mslOptions.bitwise_not_causes_ice = mtlFeats.bitwiseNotCausesICE;
++	shaderConfig.options.mslOptions.supports_64bit_atomic_min_max = getPhysicalDevice()->supports64BitAtomicMinMax();
+ 
+ 	bool useMetalArgBuff = isUsingMetalArgumentBuffers();
+ 	shaderConfig.options.mslOptions.argument_buffers = useMetalArgBuff;
+@@ -2882,6 +2883,7 @@ MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateI
+ 	shaderConfig.options.mslOptions.texture_1D_as_2D = mvkCfg.texture1DAs2D;
+     shaderConfig.options.mslOptions.fixed_subgroup_size = mvkIsAnyFlagEnabled(pSS->flags, VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT) ? 0 : mtlFeats.maxSubgroupSize;
+ 	shaderConfig.options.mslOptions.bitwise_not_causes_ice = mtlFeats.bitwiseNotCausesICE;
++	shaderConfig.options.mslOptions.supports_64bit_atomic_min_max = getPhysicalDevice()->supports64BitAtomicMinMax();
+ 
+ 	bool useMetalArgBuff = isUsingMetalArgumentBuffers();
+ 	shaderConfig.options.mslOptions.argument_buffers = useMetalArgBuff;

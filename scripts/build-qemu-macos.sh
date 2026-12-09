@@ -434,30 +434,48 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # from the set at once, so GPU work whose descriptors still referenced it
   # aborted with an Invalid Resource error (vkd3d-proton leaves such stale
   # descriptors). The patch defers both until earlier command buffers complete.
-  MVK_PATCH="$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch"
-  if [[ -f "$MVK_PATCH" ]]; then
+  #
+  # moltenvk-int64-atomic-min-max.patch reports shaderBufferInt64Atomics where
+  # Metal has 64-bit atomic min and max (Apple9, or Apple8 with Mac2); it needs
+  # the matching SPIRV-Cross patch below. moltenvk-draw-indirect-count.patch
+  # implements vkCmdDraw*IndirectCount, which MoltenVK left empty.
+  MVK_PATCH_APPLIED=""
+  for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-draw-indirect-count.patch"; do
+    [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
-    MVK_PATCH_APPLIED="$MVK_PATCH"
+    MVK_PATCH_APPLIED="${MVK_PATCH_APPLIED:+$MVK_PATCH_APPLIED }$MVK_PATCH"
     mkdir -p "$OUT"
     cp "$MVK_PATCH" "$OUT/"
-  fi
+  done
   # UTM's SPIRV-Cross fork emits invalid MSL for robust loads of structs and
   # bounds-checks buffer-device-address accesses; patch it before
   # fetchDependencies builds it into MoltenVK (via --spirv-cross-root; the
   # script ignores a SPIRV_CROSS_ROOT environment variable).
-  SPVC_PATCH="$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch"
+  # The int64 patch translates 64-bit atomic min and max on buffers to Metal;
+  # the copy-object patch fixes "*arr[i] = x" for stores through a copied
+  # access-chain pointer.
+  SPVC_PATCH=""
+  for p in "$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch" \
+           "$SCRIPT_DIR/patches/spirv-cross-msl-int64-atomic-min-max.patch" \
+           "$SCRIPT_DIR/patches/spirv-cross-copy-object-access-chain.patch"; do
+    if [[ -f "$p" ]]; then SPVC_PATCH="${SPVC_PATCH:+$SPVC_PATCH }$p"; fi
+  done
   SPVC_ROOT=""
-  if [[ -f "$SPVC_PATCH" ]]; then
+  if [[ -n "$SPVC_PATCH" ]]; then
     SPVC_SRC="$WORK/spirv-cross"
     SPVC_REV=$(cat "$MVK_SRC/ExternalRevisions/SPIRV-Cross_repo_revision")
     rm -rf "$SPVC_SRC"
     git clone --filter=blob:none https://github.com/utmapp/SPIRV-Cross.git "$SPVC_SRC"
     git -C "$SPVC_SRC" checkout --quiet "$SPVC_REV"
-    echo "==> Applying $(basename "$SPVC_PATCH") to SPIRV-Cross @ ${SPVC_REV:0:12}"
-    patch -d "$SPVC_SRC" -p1 --no-backup-if-mismatch < "$SPVC_PATCH"
     mkdir -p "$OUT"
-    cp "$SPVC_PATCH" "$OUT/"
+    for p in $SPVC_PATCH; do
+      echo "==> Applying $(basename "$p") to SPIRV-Cross @ ${SPVC_REV:0:12}"
+      patch -d "$SPVC_SRC" -p1 --no-backup-if-mismatch < "$p"
+      cp "$p" "$OUT/"
+    done
     SPVC_ROOT="$SPVC_SRC"
   fi
   ( cd "$MVK_SRC" && ./fetchDependencies --macos ${SPVC_ROOT:+--spirv-cross-root "$SPVC_ROOT"} && make macos )

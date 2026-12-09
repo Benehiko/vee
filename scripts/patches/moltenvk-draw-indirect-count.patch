@@ -1,0 +1,386 @@
+MoltenVK (utmapp fork): implement vkCmdDrawIndirectCount and
+vkCmdDrawIndexedIndirectCount.
+
+MoltenVK declared both commands but left them empty, kept
+VK_KHR_draw_indirect_count unavailable and reported drawIndirectCount as
+false. vkd3d-proton then drops every D3D12 ExecuteIndirect that takes a
+count buffer. GPU-driven renderers (Capcom RE Engine, for one) issue
+thousands of those, so their culling and draw passes never run, later
+passes read stale data, and the GPU can spin until macOS's watchdog
+fires.
+
+Metal has no indirect draw whose count comes from a buffer. Emulate it:
+a compute kernel copies each draw's arguments into a temporary, tightly
+packed buffer and zeroes the draws at or past the count, then MoltenVK
+encodes maxDrawCount indirect draws from that buffer. Zeroed draws draw
+nothing, and arguments past the count are never read. As with the
+multiview instance-count conversion, the kernel runs between two
+segments of the Metal render pass.
+
+With this, MoltenVK reports drawIndirectCount and
+VK_KHR_draw_indirect_count.
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
+index bc7751f..40f6a14 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
+@@ -149,16 +149,27 @@ public:
+ 						uint32_t count,
+ 						uint32_t stride);
+ 
++	VkResult setContent(MVKCommandBuffer* cmdBuff,
++						VkBuffer buffer,
++						VkDeviceSize offset,
++						VkBuffer countBuffer,
++						VkDeviceSize countBufferOffset,
++						uint32_t maxDrawCount,
++						uint32_t stride);
++
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+ 	void encodeIndexedIndirect(MVKCommandEncoder* cmdEncoder);
++	void encodeDraws(MVKCommandEncoder* cmdEncoder);
+ 
+ 	id<MTLBuffer> _mtlIndirectBuffer;
+ 	VkDeviceSize _mtlIndirectBufferOffset;
+ 	uint32_t _mtlIndirectBufferStride;
+ 	uint32_t _drawCount;
++	id<MTLBuffer> _mtlCountBuffer = nil;	// Set for vkCmdDrawIndirectCount; _drawCount is then maxDrawCount.
++	VkDeviceSize _mtlCountBufferOffset = 0;
+ };
+ 
+ 
+@@ -181,6 +192,14 @@ public:
+ 						uint32_t stride,
+ 						uint32_t directCmdFirstInstance);
+ 
++	VkResult setContent(MVKCommandBuffer* cmdBuff,
++						VkBuffer buffer,
++						VkDeviceSize offset,
++						VkBuffer countBuffer,
++						VkDeviceSize countBufferOffset,
++						uint32_t maxDrawCount,
++						uint32_t stride);
++
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 	void encode(MVKCommandEncoder* cmdEncoder, const MVKIndexMTLBufferBinding& ibbOrig);
+ 
+@@ -192,4 +211,6 @@ protected:
+ 	uint32_t _mtlIndirectBufferStride;
+ 	uint32_t _drawCount;
+ 	uint32_t _directCmdFirstInstance;
++	id<MTLBuffer> _mtlCountBuffer = nil;	// Set for vkCmdDrawIndexedIndirectCount; _drawCount is then maxDrawCount.
++	VkDeviceSize _mtlCountBufferOffset = 0;
+ };
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
+index 245404b..dc84c63 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
+@@ -749,9 +749,79 @@ void MVKCmdDrawIndexed::encode(MVKCommandEncoder* cmdEncoder) {
+ // require yet more munging of the indirect buffers...
+ static const uint32_t kMVKMaxDrawIndirectVertexCount = 128 * KIBI;
+ 
++// Metal has no indirect draw whose count comes from a buffer. For vkCmdDraw*IndirectCount,
++// copy the arguments into a temporary, tightly packed buffer on the GPU, with the draws at or
++// past the count zeroed, and return it. The caller then encodes maxDrawCount indirect draws
++// from it; the zeroed draws draw nothing. Like the multiview conversion, this interrupts the
++// Metal render pass to run a compute kernel.
++static const MVKMTLBufferAllocation* mvkEncodeIndirectCountClamp(MVKCommandEncoder* cmdEncoder,
++																 id<MTLBuffer> argBuff, VkDeviceSize argOffset, uint32_t argStride,
++																 id<MTLBuffer> countBuff, VkDeviceSize countOffset,
++																 uint32_t maxDrawCount, uint32_t wordsPerDraw) {
++	auto* tempBuff = cmdEncoder->getTempMTLBuffer(sizeof(uint32_t) * wordsPerDraw * maxDrawCount, true);
++
++	cmdEncoder->encodeStoreActions(true);
++	id<MTLComputeCommandEncoder> mtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDrawIndirectConvertBuffers);
++	id<MTLComputePipelineState> mtlState = cmdEncoder->getCommandEncodingPool()->getCmdDrawIndirectCountClampMTLComputePipelineState();
++	MVKMetalComputeCommandEncoderState& state = cmdEncoder->getMtlCompute();
++	state.bindPipeline(mtlEncoder, mtlState);
++	state.bindBuffer(mtlEncoder, argBuff,              argOffset,          0);
++	state.bindBuffer(mtlEncoder, tempBuff->_mtlBuffer, tempBuff->_offset,  1);
++	state.bindBuffer(mtlEncoder, countBuff,            countOffset,        2);
++	state.bindStructBytes(mtlEncoder, &argStride,    3);
++	state.bindStructBytes(mtlEncoder, &wordsPerDraw, 4);
++	state.bindStructBytes(mtlEncoder, &maxDrawCount, 5);
++	if (cmdEncoder->getMetalFeatures().nonUniformThreadgroups) {
++		[mtlEncoder dispatchThreads: MTLSizeMake(maxDrawCount, 1, 1)
++			  threadsPerThreadgroup: MTLSizeMake(mtlState.threadExecutionWidth, 1, 1)];
++	} else {
++		[mtlEncoder dispatchThreadgroups: MTLSizeMake(mvkCeilingDivide<NSUInteger>(maxDrawCount, mtlState.threadExecutionWidth), 1, 1)
++				   threadsPerThreadgroup: MTLSizeMake(mtlState.threadExecutionWidth, 1, 1)];
++	}
++	cmdEncoder->beginMetalRenderPass(kMVKCommandUseRestartSubpass);
++	return tempBuff;
++}
++
+ #pragma mark -
+ #pragma mark MVKCmdDrawIndirect
+ 
++VkResult MVKCmdDrawIndirect::setContent(MVKCommandBuffer* cmdBuff,
++										VkBuffer buffer,
++										VkDeviceSize offset,
++										VkBuffer countBuffer,
++										VkDeviceSize countBufferOffset,
++										uint32_t maxDrawCount,
++										uint32_t stride) {
++	VkResult rslt = setContent(cmdBuff, buffer, offset, maxDrawCount, stride);
++	MVKBuffer* mvkCountBuff = (MVKBuffer*)countBuffer;
++	_mtlCountBuffer = mvkCountBuff->getMTLBuffer();
++	_mtlCountBufferOffset = mvkCountBuff->getMTLBufferOffset() + countBufferOffset;
++	return rslt;
++}
++
++void MVKCmdDrawIndirect::encode(MVKCommandEncoder* cmdEncoder) {
++	if ( !_mtlCountBuffer ) { encodeDraws(cmdEncoder); return; }
++	if (_drawCount == 0) { return; }
++
++	cmdEncoder->restartMetalRenderPassIfNeeded();
++	const uint32_t wordsPerDraw = sizeof(MTLDrawPrimitivesIndirectArguments) / sizeof(uint32_t);
++	auto* tempBuff = mvkEncodeIndirectCountClamp(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
++												 _mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
++												 _drawCount, wordsPerDraw);
++
++	// Draw from the clamped copy, then restore this command for the next time it is encoded.
++	id<MTLBuffer> origBuff = _mtlIndirectBuffer;
++	VkDeviceSize origOffset = _mtlIndirectBufferOffset;
++	uint32_t origStride = _mtlIndirectBufferStride;
++	_mtlIndirectBuffer = tempBuff->_mtlBuffer;
++	_mtlIndirectBufferOffset = tempBuff->_offset;
++	_mtlIndirectBufferStride = sizeof(MTLDrawPrimitivesIndirectArguments);
++	encodeDraws(cmdEncoder);
++	_mtlIndirectBuffer = origBuff;
++	_mtlIndirectBufferOffset = origOffset;
++	_mtlIndirectBufferStride = origStride;
++}
++
+ VkResult MVKCmdDrawIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 										VkBuffer buffer,
+ 										VkDeviceSize offset,
+@@ -762,6 +832,8 @@ VkResult MVKCmdDrawIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	_mtlIndirectBufferOffset = mvkBuffer->getMTLBufferOffset() + offset;
+ 	_mtlIndirectBufferStride = stride;
+ 	_drawCount = drawCount;
++	_mtlCountBuffer = nil;
++	_mtlCountBufferOffset = 0;
+ 
+     // Validate
+ 	auto& mtlFeats = cmdBuff->getMetalFeatures();
+@@ -822,7 +894,7 @@ void MVKCmdDrawIndirect::encodeIndexedIndirect(MVKCommandEncoder* cmdEncoder) {
+ 	diiCmd.encode(cmdEncoder, ibb);
+ }
+ 
+-void MVKCmdDrawIndirect::encode(MVKCommandEncoder* cmdEncoder) {
++void MVKCmdDrawIndirect::encodeDraws(MVKCommandEncoder* cmdEncoder) {
+ 
+ 	cmdEncoder->restartMetalRenderPassIfNeeded();
+ 
+@@ -1102,6 +1174,8 @@ VkResult MVKCmdDrawIndexedIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	_mtlIndirectBufferStride = stride;
+ 	_drawCount = drawCount;
+ 	_directCmdFirstInstance = directCmdFirstInstance;
++	_mtlCountBuffer = nil;
++	_mtlCountBufferOffset = 0;
+ 
+ 	// Validate
+ 	auto& mtlFeats = cmdBuff->getMetalFeatures();
+@@ -1115,9 +1189,44 @@ VkResult MVKCmdDrawIndexedIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	return VK_SUCCESS;
+ }
+ 
++VkResult MVKCmdDrawIndexedIndirect::setContent(MVKCommandBuffer* cmdBuff,
++											   VkBuffer buffer,
++											   VkDeviceSize offset,
++											   VkBuffer countBuffer,
++											   VkDeviceSize countBufferOffset,
++											   uint32_t maxDrawCount,
++											   uint32_t stride) {
++	VkResult rslt = setContent(cmdBuff, buffer, offset, maxDrawCount, stride);
++	auto* mvkCountBuff = (MVKBuffer*)countBuffer;
++	_mtlCountBuffer = mvkCountBuff->getMTLBuffer();
++	_mtlCountBufferOffset = mvkCountBuff->getMTLBufferOffset() + countBufferOffset;
++	return rslt;
++}
++
+ void MVKCmdDrawIndexedIndirect::encode(MVKCommandEncoder* cmdEncoder) {
+ 	cmdEncoder->restartMetalRenderPassIfNeeded();
++	if ( !_mtlCountBuffer ) {
++		encode(cmdEncoder, cmdEncoder->getVkGraphics()._indexBuffer);
++		return;
++	}
++	if (_drawCount == 0) { return; }
++
++	const uint32_t wordsPerDraw = sizeof(MTLDrawIndexedPrimitivesIndirectArguments) / sizeof(uint32_t);
++	auto* tempBuff = mvkEncodeIndirectCountClamp(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
++												 _mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
++												 _drawCount, wordsPerDraw);
++
++	// Draw from the clamped copy, then restore this command for the next time it is encoded.
++	id<MTLBuffer> origBuff = _mtlIndirectBuffer;
++	VkDeviceSize origOffset = _mtlIndirectBufferOffset;
++	uint32_t origStride = _mtlIndirectBufferStride;
++	_mtlIndirectBuffer = tempBuff->_mtlBuffer;
++	_mtlIndirectBufferOffset = tempBuff->_offset;
++	_mtlIndirectBufferStride = sizeof(MTLDrawIndexedPrimitivesIndirectArguments);
+ 	encode(cmdEncoder, cmdEncoder->getVkGraphics()._indexBuffer);
++	_mtlIndirectBuffer = origBuff;
++	_mtlIndirectBufferOffset = origOffset;
++	_mtlIndirectBufferStride = origStride;
+ }
+ 
+ void MVKCmdDrawIndexedIndirect::encode(MVKCommandEncoder* cmdEncoder, const MVKIndexMTLBufferBinding& ibbOrig) {
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
+index 304e405..e1ef684 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
+@@ -121,6 +121,9 @@ public:
+ 	/** Returns a MTLComputePipelineState for converting the contents of an indirect buffer. */
+ 	id<MTLComputePipelineState> getCmdDrawIndirectConvertBuffersMTLComputePipelineState(bool indexed);
+ 
++	/** Returns a MTLComputePipelineState for applying the count of a vkCmdDraw*IndirectCount. */
++	id<MTLComputePipelineState> getCmdDrawIndirectCountClampMTLComputePipelineState();
++
+ 	/** Returns a MTLComputePipelineState for converting an indirect buffer for use in a tessellated draw. */
+ 	id<MTLComputePipelineState> getCmdDrawIndirectTessConvertBuffersMTLComputePipelineState(bool indexed);
+ 
+@@ -171,6 +174,7 @@ protected:
+ 	id<MTLComputePipelineState> _mtlClearColorImageComputePipelineState[kColorImageCount] = {nil, nil, nil, nil, nil, nil};
+ 	id<MTLComputePipelineState> _mtlResolveColorImageComputePipelineState[kColorImageCount] = {nil, nil, nil, nil, nil, nil};
+ 	id<MTLComputePipelineState> _mtlDrawIndirectConvertBuffersComputePipelineState[2] = {nil, nil};
++	id<MTLComputePipelineState> _mtlDrawIndirectCountClampComputePipelineState = nil;
+ 	id<MTLComputePipelineState> _mtlDrawIndirectTessConvertBuffersComputePipelineState[2] = {nil, nil};
+ 	id<MTLComputePipelineState> _mtlDrawIndexedCopyIndexBufferComputePipelineState[2] = {nil, nil};
+ 	id<MTLComputePipelineState> _mtlCopyQueryPoolResultsComputePipelineState = nil;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+index 08927f6..1b404fc 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+@@ -145,6 +145,10 @@ id<MTLComputePipelineState> MVKCommandEncodingPool::getCmdDrawIndirectConvertBuf
+ 	MVK_ENC_REZ_ACCESS(_mtlDrawIndirectConvertBuffersComputePipelineState[indexed ? 1 : 0], newCmdDrawIndirectConvertBuffersMTLComputePipelineState(indexed, _commandPool));
+ }
+ 
++id<MTLComputePipelineState> MVKCommandEncodingPool::getCmdDrawIndirectCountClampMTLComputePipelineState() {
++	MVK_ENC_REZ_ACCESS(_mtlDrawIndirectCountClampComputePipelineState, newCmdDrawIndirectCountClampMTLComputePipelineState(_commandPool));
++}
++
+ id<MTLComputePipelineState> MVKCommandEncodingPool::getCmdDrawIndirectTessConvertBuffersMTLComputePipelineState(bool indexed) {
+ 	MVK_ENC_REZ_ACCESS(_mtlDrawIndirectTessConvertBuffersComputePipelineState[indexed ? 1 : 0], newCmdDrawIndirectTessConvertBuffersMTLComputePipelineState(indexed, _commandPool));
+ }
+@@ -234,6 +238,9 @@ void MVKCommandEncodingPool::destroyMetalResources() {
+ 		_mtlResolveColorImageComputePipelineState[i] = nil;
+ 	}
+ 
++    [_mtlDrawIndirectCountClampComputePipelineState release];
++    _mtlDrawIndirectCountClampComputePipelineState = nil;
++
+     [_mtlDrawIndirectConvertBuffersComputePipelineState[0] release];
+     [_mtlDrawIndirectConvertBuffersComputePipelineState[1] release];
+     _mtlDrawIndirectConvertBuffersComputePipelineState[0] = nil;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
+index 4f1e8ac..c2834b4 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
+@@ -283,6 +283,27 @@ kernel void cmdDrawIndirectPopulateIndexes(const device char* srcBuff [[buffer(0
+ 	}
+ }
+ 
++// For vkCmdDraw*IndirectCount: copy each draw's arguments into a tightly packed buffer and
++// zero the draws at or past the count, so that encoding maxDrawCount indirect draws draws
++// exactly count of them. Source entries past the count are never read.
++kernel void cmdDrawIndirectCountClamp(const device char* srcBuff [[buffer(0)]],
++                                      device uint32_t* destBuff [[buffer(1)]],
++                                      const device uint32_t* countBuff [[buffer(2)]],
++                                      constant uint32_t& srcStride [[buffer(3)]],
++                                      constant uint32_t& wordsPerDraw [[buffer(4)]],
++                                      constant uint32_t& maxDrawCount [[buffer(5)]],
++                                      uint idx [[thread_position_in_grid]]) {
++	if (idx >= maxDrawCount) { return; }
++	uint32_t drawCount = min(countBuff[0], maxDrawCount);
++	device uint32_t* dst = destBuff + idx * wordsPerDraw;
++	if (idx < drawCount) {
++		const device uint32_t* src = reinterpret_cast<const device uint32_t*>(srcBuff + idx * srcStride);
++		for (uint32_t i = 0; i < wordsPerDraw; i++) { dst[i] = src[i]; }
++	} else {
++		for (uint32_t i = 0; i < wordsPerDraw; i++) { dst[i] = 0; }
++	}
++}
++
+ kernel void cmdDrawIndirectConvertBuffers(const device char* srcBuff [[buffer(0)]],
+                                           device MTLDrawPrimitivesIndirectArguments* destBuff [[buffer(1)]],
+                                           constant uint32_t& srcStride [[buffer(2)]],
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.h b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.h
+index 8b207ba..5f29875 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.h
+@@ -356,6 +356,9 @@ public:
+ 	id<MTLComputePipelineState> newCmdDrawIndirectConvertBuffersMTLComputePipelineState(bool indexed,
+ 																						MVKVulkanAPIDeviceObject* owner);
+ 
++	/** Returns a new MTLComputePipelineState for applying the count of a vkCmdDraw*IndirectCount. */
++	id<MTLComputePipelineState> newCmdDrawIndirectCountClampMTLComputePipelineState(MVKVulkanAPIDeviceObject* owner);
++
+ 	/** Returns a new MTLComputePipelineState for converting an indirect buffer for use in a tessellated draw. */
+ 	id<MTLComputePipelineState> newCmdDrawIndirectTessConvertBuffersMTLComputePipelineState(bool indexed,
+ 																							MVKVulkanAPIDeviceObject* owner);
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
+index c09f136..f858def 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
+@@ -552,6 +552,10 @@ id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdResolveColorImageMT
+ 	return newMTLComputePipelineState(funcName, owner);
+ }
+ 
++id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdDrawIndirectCountClampMTLComputePipelineState(MVKVulkanAPIDeviceObject* owner) {
++	return newMTLComputePipelineState("cmdDrawIndirectCountClamp", owner);
++}
++
+ id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdDrawIndirectConvertBuffersMTLComputePipelineState(bool indexed,
+ 																											   MVKVulkanAPIDeviceObject* owner) {
+ 	return newMTLComputePipelineState(indexed
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index b071180..aeb853c 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -2834,7 +2834,7 @@ void MVKPhysicalDevice::initFeatures() {
+ 	// Additional non-extension Vulkan 1.2 features.
+ 	mvkClear(&_vulkan12NoExtFeatures);		// Start with everything cleared
+ 	_vulkan12NoExtFeatures.samplerMirrorClampToEdge = _metalFeatures.samplerMirrorClampToEdge;
+-	_vulkan12NoExtFeatures.drawIndirectCount = false;
++	_vulkan12NoExtFeatures.drawIndirectCount = true;		// Emulated: a compute pass zeroes the draws past the count.
+ 	_vulkan12NoExtFeatures.descriptorIndexing = _metalFeatures.arrayOfTextures && _metalFeatures.arrayOfSamplers;
+ 	_vulkan12NoExtFeatures.samplerFilterMinmax = false;
+ 	_vulkan12NoExtFeatures.shaderOutputViewportIndex = _features.multiViewport;
+diff --git a/MoltenVK/MoltenVK/Layers/MVKExtensions.def b/MoltenVK/MoltenVK/Layers/MVKExtensions.def
+index cf7b1e9..f4d6bff 100644
+--- a/MoltenVK/MoltenVK/Layers/MVKExtensions.def
++++ b/MoltenVK/MoltenVK/Layers/MVKExtensions.def
+@@ -54,7 +54,7 @@ MVK_EXTENSION(KHR_depth_stencil_resolve,                KHR_DEPTH_STENCIL_RESOLV
+ MVK_EXTENSION(KHR_descriptor_update_template,           KHR_DESCRIPTOR_UPDATE_TEMPLATE,           DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(KHR_device_group,                         KHR_DEVICE_GROUP,                         DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(KHR_device_group_creation,                KHR_DEVICE_GROUP_CREATION,                INSTANCE, 10.11,  8.0,  1.0)
+-MVK_EXTENSION(KHR_draw_indirect_count,                  KHR_DRAW_INDIRECT_COUNT,                  DEVICE,   MVK_NA, MVK_NA, MVK_NA)
++MVK_EXTENSION(KHR_draw_indirect_count,                  KHR_DRAW_INDIRECT_COUNT,                  DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(KHR_driver_properties,                    KHR_DRIVER_PROPERTIES,                    DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(KHR_dynamic_rendering,                    KHR_DYNAMIC_RENDERING,                    DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(KHR_dynamic_rendering_local_read,         KHR_DYNAMIC_RENDERING_LOCAL_READ,         DEVICE,   10.11,  8.0,  1.0)
+diff --git a/MoltenVK/MoltenVK/Vulkan/vulkan.mm b/MoltenVK/MoltenVK/Vulkan/vulkan.mm
+index 198b847..92abcda 100644
+--- a/MoltenVK/MoltenVK/Vulkan/vulkan.mm
++++ b/MoltenVK/MoltenVK/Vulkan/vulkan.mm
+@@ -2397,6 +2397,7 @@ MVK_PUBLIC_VULKAN_SYMBOL void vkCmdDrawIndexedIndirectCount(
+     uint32_t                                    stride) {
+ 
+ 	MVKTraceVulkanCallStart();
++	MVKAddCmd(DrawIndexedIndirect, commandBuffer, buffer, offset, countBuffer, countBufferOffset, maxDrawCount, stride);
+ 	MVKTraceVulkanCallEnd();
+ }
+ 
+@@ -2410,6 +2411,7 @@ MVK_PUBLIC_VULKAN_SYMBOL void vkCmdDrawIndirectCount(
+     uint32_t                                    stride) {
+ 
+ 	MVKTraceVulkanCallStart();
++	MVKAddCmd(DrawIndirect, commandBuffer, buffer, offset, countBuffer, countBufferOffset, maxDrawCount, stride);
+ 	MVKTraceVulkanCallEnd();
+ }
+ 
