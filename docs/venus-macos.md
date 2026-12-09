@@ -74,6 +74,18 @@ vee stop mydesk && vee start mydesk
 vee config mydesk --qemu-binary=
 ```
 
+To pass an environment variable to the VM's QEMU process, and so to the
+render server and MoltenVK, use `--qemu-env`. Repeat it for several; a name
+already set is replaced. For example, MoltenVK's debug mode names the Metal
+encoder that failed when a GPU command times out:
+
+```sh
+vee config mydesk --qemu-env MVK_CONFIG_DEBUG=1
+vee stop mydesk && vee start mydesk
+# remove it again:
+vee config mydesk --qemu-env-unset MVK_CONFIG_DEBUG
+```
+
 ## The bundle
 
 `scripts/build-qemu-macos.sh` builds the stack that makes this work:
