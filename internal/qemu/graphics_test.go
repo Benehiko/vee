@@ -86,6 +86,19 @@ func TestVirtioInputDevices(t *testing.T) {
 	}
 }
 
+func TestFirmwareKeyboardDevices(t *testing.T) {
+	got := qemu.FirmwareKeyboardDevices()
+	want := []string{"qemu-xhci,id=inputxhci", "usb-kbd,bus=inputxhci.0"}
+	if len(got) != len(want) {
+		t.Fatalf("FirmwareKeyboardDevices() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("FirmwareKeyboardDevices()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestDefaultGLBackend(t *testing.T) {
 	if got := qemu.DefaultGLBackend("darwin"); got != qemu.GLBackendES {
 		t.Errorf("macOS default GL backend: got %q, want es", got)

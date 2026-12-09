@@ -182,6 +182,18 @@ func VirtioInputDevicesFor(pointer PointerDevice) []string {
 	return []string{"virtio-keyboard-pci", dev}
 }
 
+// FirmwareKeyboardDevices returns the -device values for a USB keyboard on its
+// own xHCI controller. UEFI firmware and GRUB have no virtio-input driver, so
+// without it a windowed guest takes no keystrokes before the kernel boots: a
+// boot menu waiting on a failed entry cannot be answered from the window or
+// QMP send-key. QEMU routes each key event to a single keyboard, and the
+// guest's virtio keyboard takes over once its driver loads, so the guest
+// never sees a key twice. The controller id differs from the "xhci" a
+// template may add through ExtraDevices.
+func FirmwareKeyboardDevices() []string {
+	return []string{"qemu-xhci,id=inputxhci", "usb-kbd,bus=inputxhci.0"}
+}
+
 // DisplayArg returns the -display value for the given host OS with the
 // default (tablet) pointer; see DisplayArgFor.
 func DisplayArg(hostOS string, gl bool, backend GLBackend) string {

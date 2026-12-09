@@ -2106,9 +2106,13 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 		}
 		// The aarch64 "virt" board has no built-in input (x86 "q35" at least
 		// has PS/2), so a guest with a display but no input devices renders
-		// fine while dropping every click and keystroke.
+		// fine while dropping every click and keystroke. The USB keyboard
+		// covers firmware and the boot menu, which have no virtio-input driver.
 		if !cfg.Headless {
 			for _, dev := range qemu.VirtioInputDevicesFor(qemu.PointerDevice(cfg.GPU.Pointer)) {
+				opts = append(opts, qemu.WithDevice(dev))
+			}
+			for _, dev := range qemu.FirmwareKeyboardDevices() {
 				opts = append(opts, qemu.WithDevice(dev))
 			}
 		}
