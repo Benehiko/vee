@@ -1,0 +1,75 @@
+Venus: let the ring mutexes spin before they sleep
+
+Every Venus API call that goes to the renderer takes the ring mutex in
+vn_ring_submit_command. A Direct3D 12 game under vkd3d-proton records from
+many threads and updates descriptors at a very high rate: Elden Ring in a
+vee guest makes about 450,000 ring submissions a second from seven render
+threads. With a plain mutex, a contended waiter goes to sleep at once and
+the unlocker pays for a futex wake. In a VM that wake usually targets an
+idle vCPU, which costs an IPI and a hypervisor round trip, often longer than
+the critical section. Perf showed 36% of the render threads' CPU time in the
+guest kernel's try_to_wake_up.
+
+glibc's adaptive mutex spins briefly before it sleeps, which keeps most
+hand-offs in user space. Measured on Elden Ring (vee guest, Apple M4 Max):
+20.9 fps with plain mutexes, 26.9 fps with adaptive ones (x86_64 driver
+under FEX), and 23.6 fps plain against 29.5 fps adaptive with the native
+driver through FEX's Vulkan thunk (that run raised glibc's spin count to its
+maximum with GLIBC_TUNABLES). A longer fixed spin (4000 trylocks)
+was slower than both, so the spin stays short.
+
+vn_mtx_init_hot falls back to a plain mutex where glibc's adaptive type
+is not available.
+
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -722,4 +722,29 @@
+    vk_free(storage->alloc, storage->data);
+ }
+ 
++/* Initialize a mutex that many threads take for a short time.
++ *
++ * A plain mutex puts a contended waiter to sleep at once, and the unlocker
++ * then pays for a futex wake.  In a VM the wake usually targets an idle
++ * vCPU, so it costs an IPI and a hypervisor round trip, often longer than
++ * the critical section itself.  glibc's adaptive mutex spins briefly before
++ * it sleeps, which keeps most hand-offs in user space.
++ */
++static inline void
++vn_mtx_init_hot(mtx_t *mtx)
++{
++#if defined(__GLIBC__) && defined(HAVE_PTHREAD)
++   pthread_mutexattr_t attr;
++   if (pthread_mutexattr_init(&attr) == 0) {
++      if (pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ADAPTIVE_NP) == 0 &&
++          pthread_mutex_init(mtx, &attr) == 0) {
++         pthread_mutexattr_destroy(&attr);
++         return;
++      }
++      pthread_mutexattr_destroy(&attr);
++   }
++#endif
++   mtx_init(mtx, mtx_plain);
++}
++
+ #endif /* VN_COMMON_H */
+--- a/src/virtio/vulkan/vn_ring.c
++++ b/src/virtio/vulkan/vn_ring.c
+@@ -322,7 +322,7 @@
+    ring->shared.buffer = shared + layout->buffer_offset;
+    ring->shared.extra = shared + layout->extra_offset;
+ 
+-   mtx_init(&ring->mutex, mtx_plain);
++   vn_mtx_init_hot(&ring->mutex);
+ 
+    ring->direct_size = layout->buffer_size >> direct_order;
+    assert(ring->direct_size);
+@@ -333,7 +333,7 @@
+    list_inithead(&ring->submits);
+    list_inithead(&ring->free_submits);
+ 
+-   mtx_init(&ring->roundtrip_mutex, mtx_plain);
++   vn_mtx_init_hot(&ring->roundtrip_mutex);
+    ring->roundtrip_next = 1;
+ 
+    /* VkRingPriorityInfoMESA support requires
