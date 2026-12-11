@@ -138,6 +138,74 @@ and `glxgears` 120. When measuring, close GNOME's Activities overview first;
 GNOME opens it at login, and windows inside it receive frames at a few
 per second.
 
+## Guest Mesa with vee's Venus patches
+
+Stock Mesa limits Direct3D 12 games on Venus. Every Vulkan call that goes
+to the host takes one mutex, the ring mutex in Mesa's
+`src/virtio/vulkan/vn_ring.c`. vkd3d-proton records from many threads and
+updates descriptors at a high rate: Elden Ring makes about 450,000 such
+calls a second from seven render threads. Those threads queue on the mutex,
+and each contended hand-off puts a thread to sleep and wakes it with an IPI
+to another vCPU. The game then runs at about 20 frames per second while
+neither the guest's CPUs nor the Mac's GPU is busy.
+
+vee carries one patch for the guest's Mesa 26.2.8,
+`mesa-26.2.8-venus-hot-ring-mutex.patch`: the ring mutexes spin briefly
+before they sleep (glibc's adaptive mutex). Its header explains why. The
+same change made through a preloaded library took Elden Ring from 20.9 to
+26.9 frames per second, and to 29.5 with the native driver through FEX's
+Vulkan thunk and glibc's spin count at its maximum. Veneer applies that
+library, at the default spin count, to every launch in a Venus guest
+until a patched Mesa ships.
+
+A second design was measured and dropped. Asynchronous commands skipped the
+mutex: each reserved its place in the ring with one atomic add, copied in
+parallel, and published in reservation order. The ring mutex stopped
+showing up in futex traces, but Elden Ring fell to 18.9 frames per second.
+A writer preempted between reserving and publishing stalls every later
+writer, and the waiting writers spin for the CPU it needs; the render
+threads spent half their time in that wait. Spinning longer on the mutex
+failed the same way. The mutex is a serial point either way, so the next
+step is to send fewer ring commands, not to make each one cheaper.
+
+`scripts/build-mesa-rpm.sh` rebuilds Fedora 45's `mesa` 26.2.8 packages
+with the patch, in a container, as release `1.vee1`. Build each
+architecture the guest needs: `aarch64` for native programs and for games
+that use FEX's Vulkan thunk, and `x86_64` for the driver inside FEX's x86
+root filesystem.
+
+```sh
+sh scripts/build-mesa-rpm.sh aarch64   # writes ./mesa-rpms-aarch64
+sh scripts/build-mesa-rpm.sh x86_64    # writes ./mesa-rpms-x86_64
+```
+
+The script runs with podman or docker and caps the container at four CPUs
+(`CPUS=8` changes that). On a Mac, the x86_64 build runs under emulation
+and takes much longer than the aarch64 one.
+
+Install the aarch64 packages in the guest. `mesa-vulkan-drivers` requires
+the same release of `mesa-filesystem`, so upgrade the whole installed set:
+
+```sh
+sudo dnf upgrade ./mesa-rpms-aarch64/*.rpm
+```
+
+FEX's root filesystem has no package database, so replace the x86_64
+driver file there directly, and keep the original:
+
+```sh
+R=~/.fex-emu/RootFS/Fedora_45
+mkdir -p /tmp/mesa-x86 && cd /tmp/mesa-x86
+rpm2cpio ~/mesa-rpms-x86_64/mesa-vulkan-drivers-26.2.8-1.vee1.fc45.x86_64.rpm | cpio -idm ./usr/lib64/libvulkan_virtio.so
+chmod u+w "$R/usr/lib64"
+cp -p "$R/usr/lib64/libvulkan_virtio.so" "$R/usr/lib64/libvulkan_virtio.so.stock"
+install -m 0555 usr/lib64/libvulkan_virtio.so "$R/usr/lib64/libvulkan_virtio.so"
+chmod u-w "$R/usr/lib64"
+```
+
+To undo, `sudo dnf downgrade mesa-vulkan-drivers mesa-filesystem` (and the
+other mesa packages it names) and move `libvulkan_virtio.so.stock` back.
+
 ## Troubleshooting
 
 - `~/.vee/vms/<vm>/qemu.log` holds QEMU's and the render server's output.
