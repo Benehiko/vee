@@ -1,0 +1,340 @@
+MoltenVK (utmapp fork): clamp indirect-count draws before their render
+pass begins.
+
+moltenvk-draw-indirect-count.patch clamps each vkCmdDraw*IndirectCount
+with a compute kernel, and a Metal render encoder cannot run compute, so
+every such draw ended the Metal render pass and started a new one. On a
+tile-based GPU each restart stores every attachment to memory and loads
+it back. A Metal System Trace of Onimusha: Way of the Sword showed about
+470 restarts a frame against 47 real render passes, with the GPU idle a
+third of the time at 13 fps.
+
+MoltenVK encodes a command buffer's recorded commands at submission, so
+a render pass's draws are known when it begins. The commands that begin
+a render pass now walk forward to the command that ends it and let each
+command encode work that must run before the pass (the new
+encodeBeforeRenderPass hook). Indirect-count draws clamp their arguments
+there, all in one compute encoder, and encode their draws later from
+the clamped copy without interrupting the render pass. A number per
+render pass ties each clamped copy to its pass, so a draw encoded
+anywhere else (in a secondary command buffer, say) falls back to the
+clamp inside the render pass.
+
+This assumes nothing inside the render pass writes a draw's arguments
+or count before the draw, which Vulkan allows only from shaders in an
+earlier draw of the same pass.
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
+index 40f6a14..dacaba4 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
+@@ -24,6 +24,8 @@
+ 
+ #import <Metal/Metal.h>
+ 
++class MVKMTLBufferAllocation;
++
+ 
+ #pragma mark -
+ #pragma mark MVKCmdBindVertexBuffers
+@@ -137,6 +139,13 @@ protected:
+ };
+ 
+ 
++/**
++ * Clamps every vkCmdDraw*IndirectCount in the render pass that the beginCmd starts, in one compute
++ * pass before the Metal render pass begins, so the draws need not interrupt the render pass.
++ */
++void mvkEncodeIndirectCountClampsBeforeRenderPass(MVKCommand* beginCmd, MVKCommandEncoder* cmdEncoder);
++
++
+ #pragma mark -
+ #pragma mark MVKCmdDrawIndirect
+ 
+@@ -158,6 +167,7 @@ public:
+ 						uint32_t stride);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	void encodeBeforeRenderPass(MVKCommandEncoder* cmdEncoder) override;
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -170,6 +180,8 @@ protected:
+ 	uint32_t _drawCount;
+ 	id<MTLBuffer> _mtlCountBuffer = nil;	// Set for vkCmdDrawIndirectCount; _drawCount is then maxDrawCount.
+ 	VkDeviceSize _mtlCountBufferOffset = 0;
++	const MVKMTLBufferAllocation* _clampedBuff = nullptr;	// Set by encodeBeforeRenderPass for the render pass in _clampedPass.
++	uint64_t _clampedPass = 0;
+ };
+ 
+ 
+@@ -202,6 +214,7 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 	void encode(MVKCommandEncoder* cmdEncoder, const MVKIndexMTLBufferBinding& ibbOrig);
++	void encodeBeforeRenderPass(MVKCommandEncoder* cmdEncoder) override;
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -213,4 +226,6 @@ protected:
+ 	uint32_t _directCmdFirstInstance;
+ 	id<MTLBuffer> _mtlCountBuffer = nil;	// Set for vkCmdDrawIndexedIndirectCount; _drawCount is then maxDrawCount.
+ 	VkDeviceSize _mtlCountBufferOffset = 0;
++	const MVKMTLBufferAllocation* _clampedBuff = nullptr;	// Set by encodeBeforeRenderPass for the render pass in _clampedPass.
++	uint64_t _clampedPass = 0;
+ };
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
+index dc84c63..0830ae9 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "MVKCmdDraw.h"
++#include <atomic>
+ #include "MVKCommandBuffer.h"
+ #include "MVKCommandPool.h"
+ #include "MVKBuffer.h"
+@@ -752,16 +753,14 @@ static const uint32_t kMVKMaxDrawIndirectVertexCount = 128 * KIBI;
+ // Metal has no indirect draw whose count comes from a buffer. For vkCmdDraw*IndirectCount,
+ // copy the arguments into a temporary, tightly packed buffer on the GPU, with the draws at or
+ // past the count zeroed, and return it. The caller then encodes maxDrawCount indirect draws
+-// from it; the zeroed draws draw nothing. Like the multiview conversion, this interrupts the
+-// Metal render pass to run a compute kernel.
+-static const MVKMTLBufferAllocation* mvkEncodeIndirectCountClamp(MVKCommandEncoder* cmdEncoder,
+-																 id<MTLBuffer> argBuff, VkDeviceSize argOffset, uint32_t argStride,
+-																 id<MTLBuffer> countBuff, VkDeviceSize countOffset,
+-																 uint32_t maxDrawCount, uint32_t wordsPerDraw) {
++// from it; the zeroed draws draw nothing.
++static const MVKMTLBufferAllocation* mvkDispatchIndirectCountClamp(MVKCommandEncoder* cmdEncoder,
++																   id<MTLComputeCommandEncoder> mtlEncoder,
++																   id<MTLBuffer> argBuff, VkDeviceSize argOffset, uint32_t argStride,
++																   id<MTLBuffer> countBuff, VkDeviceSize countOffset,
++																   uint32_t maxDrawCount, uint32_t wordsPerDraw) {
+ 	auto* tempBuff = cmdEncoder->getTempMTLBuffer(sizeof(uint32_t) * wordsPerDraw * maxDrawCount, true);
+ 
+-	cmdEncoder->encodeStoreActions(true);
+-	id<MTLComputeCommandEncoder> mtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDrawIndirectConvertBuffers);
+ 	id<MTLComputePipelineState> mtlState = cmdEncoder->getCommandEncodingPool()->getCmdDrawIndirectCountClampMTLComputePipelineState();
+ 	MVKMetalComputeCommandEncoderState& state = cmdEncoder->getMtlCompute();
+ 	state.bindPipeline(mtlEncoder, mtlState);
+@@ -778,10 +777,34 @@ static const MVKMTLBufferAllocation* mvkEncodeIndirectCountClamp(MVKCommandEncod
+ 		[mtlEncoder dispatchThreadgroups: MTLSizeMake(mvkCeilingDivide<NSUInteger>(maxDrawCount, mtlState.threadExecutionWidth), 1, 1)
+ 				   threadsPerThreadgroup: MTLSizeMake(mtlState.threadExecutionWidth, 1, 1)];
+ 	}
++	return tempBuff;
++}
++
++// Clamps inside a running render pass, which interrupts the Metal render pass for the compute
++// kernel, as the multiview conversion does. Used only when the clamp could not run before the
++// render pass began; see mvkEncodeIndirectCountClampsBeforeRenderPass().
++static const MVKMTLBufferAllocation* mvkEncodeIndirectCountClamp(MVKCommandEncoder* cmdEncoder,
++																 id<MTLBuffer> argBuff, VkDeviceSize argOffset, uint32_t argStride,
++																 id<MTLBuffer> countBuff, VkDeviceSize countOffset,
++																 uint32_t maxDrawCount, uint32_t wordsPerDraw) {
++	cmdEncoder->encodeStoreActions(true);
++	id<MTLComputeCommandEncoder> mtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDrawIndirectConvertBuffers);
++	auto* tempBuff = mvkDispatchIndirectCountClamp(cmdEncoder, mtlEncoder, argBuff, argOffset, argStride,
++												   countBuff, countOffset, maxDrawCount, wordsPerDraw);
+ 	cmdEncoder->beginMetalRenderPass(kMVKCommandUseRestartSubpass);
+ 	return tempBuff;
+ }
+ 
++// Numbers render passes, so a draw uses a clamp done before its own render pass and no other.
++static std::atomic<uint64_t> _mvkIndirectCountClampPassCount{0};
++
++void mvkEncodeIndirectCountClampsBeforeRenderPass(MVKCommand* beginCmd, MVKCommandEncoder* cmdEncoder) {
++	cmdEncoder->_indirectCountClampPass = ++_mvkIndirectCountClampPassCount;
++	for (MVKCommand* cmd = beginCmd->_next; cmd && !cmd->endsRenderPass(); cmd = cmd->_next) {
++		cmd->encodeBeforeRenderPass(cmdEncoder);
++	}
++}
++
+ #pragma mark -
+ #pragma mark MVKCmdDrawIndirect
+ 
+@@ -799,15 +822,30 @@ VkResult MVKCmdDrawIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	return rslt;
+ }
+ 
++void MVKCmdDrawIndirect::encodeBeforeRenderPass(MVKCommandEncoder* cmdEncoder) {
++	if ( !_mtlCountBuffer || _drawCount == 0 ) { return; }
++	const uint32_t wordsPerDraw = sizeof(MTLDrawPrimitivesIndirectArguments) / sizeof(uint32_t);
++	id<MTLComputeCommandEncoder> mtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDrawIndirectConvertBuffers);
++	_clampedBuff = mvkDispatchIndirectCountClamp(cmdEncoder, mtlEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
++												 _mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
++												 _drawCount, wordsPerDraw);
++	_clampedPass = cmdEncoder->_indirectCountClampPass;
++}
++
+ void MVKCmdDrawIndirect::encode(MVKCommandEncoder* cmdEncoder) {
+ 	if ( !_mtlCountBuffer ) { encodeDraws(cmdEncoder); return; }
+ 	if (_drawCount == 0) { return; }
+ 
+ 	cmdEncoder->restartMetalRenderPassIfNeeded();
+ 	const uint32_t wordsPerDraw = sizeof(MTLDrawPrimitivesIndirectArguments) / sizeof(uint32_t);
+-	auto* tempBuff = mvkEncodeIndirectCountClamp(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
+-												 _mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
+-												 _drawCount, wordsPerDraw);
++	// Use the copy clamped before this render pass began, if there is one, so the render pass
++	// runs uninterrupted.
++	bool preClamped = _clampedBuff && _clampedPass != 0 && _clampedPass == cmdEncoder->_indirectCountClampPass;
++	auto* tempBuff = (preClamped
++					  ? _clampedBuff
++					  : mvkEncodeIndirectCountClamp(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
++													_mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
++													_drawCount, wordsPerDraw));
+ 
+ 	// Draw from the clamped copy, then restore this command for the next time it is encoded.
+ 	id<MTLBuffer> origBuff = _mtlIndirectBuffer;
+@@ -833,6 +871,8 @@ VkResult MVKCmdDrawIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	_mtlIndirectBufferStride = stride;
+ 	_drawCount = drawCount;
+ 	_mtlCountBuffer = nil;
++	_clampedBuff = nullptr;
++	_clampedPass = 0;
+ 	_mtlCountBufferOffset = 0;
+ 
+     // Validate
+@@ -1175,6 +1215,8 @@ VkResult MVKCmdDrawIndexedIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	_drawCount = drawCount;
+ 	_directCmdFirstInstance = directCmdFirstInstance;
+ 	_mtlCountBuffer = nil;
++	_clampedBuff = nullptr;
++	_clampedPass = 0;
+ 	_mtlCountBufferOffset = 0;
+ 
+ 	// Validate
+@@ -1203,6 +1245,16 @@ VkResult MVKCmdDrawIndexedIndirect::setContent(MVKCommandBuffer* cmdBuff,
+ 	return rslt;
+ }
+ 
++void MVKCmdDrawIndexedIndirect::encodeBeforeRenderPass(MVKCommandEncoder* cmdEncoder) {
++	if ( !_mtlCountBuffer || _drawCount == 0 ) { return; }
++	const uint32_t wordsPerDraw = sizeof(MTLDrawIndexedPrimitivesIndirectArguments) / sizeof(uint32_t);
++	id<MTLComputeCommandEncoder> mtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDrawIndirectConvertBuffers);
++	_clampedBuff = mvkDispatchIndirectCountClamp(cmdEncoder, mtlEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
++												 _mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
++												 _drawCount, wordsPerDraw);
++	_clampedPass = cmdEncoder->_indirectCountClampPass;
++}
++
+ void MVKCmdDrawIndexedIndirect::encode(MVKCommandEncoder* cmdEncoder) {
+ 	cmdEncoder->restartMetalRenderPassIfNeeded();
+ 	if ( !_mtlCountBuffer ) {
+@@ -1212,9 +1264,14 @@ void MVKCmdDrawIndexedIndirect::encode(MVKCommandEncoder* cmdEncoder) {
+ 	if (_drawCount == 0) { return; }
+ 
+ 	const uint32_t wordsPerDraw = sizeof(MTLDrawIndexedPrimitivesIndirectArguments) / sizeof(uint32_t);
+-	auto* tempBuff = mvkEncodeIndirectCountClamp(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
+-												 _mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
+-												 _drawCount, wordsPerDraw);
++	// Use the copy clamped before this render pass began, if there is one, so the render pass
++	// runs uninterrupted.
++	bool preClamped = _clampedBuff && _clampedPass != 0 && _clampedPass == cmdEncoder->_indirectCountClampPass;
++	auto* tempBuff = (preClamped
++					  ? _clampedBuff
++					  : mvkEncodeIndirectCountClamp(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset,
++													_mtlIndirectBufferStride, _mtlCountBuffer, _mtlCountBufferOffset,
++													_drawCount, wordsPerDraw));
+ 
+ 	// Draw from the clamped copy, then restore this command for the next time it is encoded.
+ 	id<MTLBuffer> origBuff = _mtlIndirectBuffer;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
+index 6969caa..1585f3e 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
+@@ -129,6 +129,7 @@ public:
+ 						const VkSubpassEndInfo* pSubpassEndInfo);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	bool endsRenderPass() override { return true; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -218,6 +219,7 @@ public:
+ 	VkResult setContent(MVKCommandBuffer* cmdBuff);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	bool endsRenderPass() override { return true; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm
+index a6578fe..5049b57 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.mm
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "MVKCmdRendering.h"
++#include "MVKCmdDraw.h"
+ #include "MVKCommandBuffer.h"
+ #include "MVKCommandPool.h"
+ #include "MVKFramebuffer.h"
+@@ -62,6 +63,7 @@ VkResult MVKCmdBeginRenderPass<N_CV, N_A>::setContent(MVKCommandBuffer* cmdBuff,
+ 
+ template <size_t N_CV, size_t N_A>
+ void MVKCmdBeginRenderPass<N_CV, N_A>::encode(MVKCommandEncoder* cmdEncoder) {
++	mvkEncodeIndirectCountClampsBeforeRenderPass(this, cmdEncoder);
+ 	cmdEncoder->beginRenderpass(this,
+ 								_contents,
+ 								_renderPass,
+@@ -125,6 +127,7 @@ VkResult MVKCmdEndRenderPass::setContent(MVKCommandBuffer* cmdBuff,
+ }
+ 
+ void MVKCmdEndRenderPass::encode(MVKCommandEncoder* cmdEncoder) {
++	cmdEncoder->_indirectCountClampPass = 0;
+ 	cmdEncoder->endRenderpass();
+ }
+ 
+@@ -157,6 +160,7 @@ VkResult MVKCmdBeginRendering<N>::setContent(MVKCommandBuffer* cmdBuff,
+ 
+ template <size_t N>
+ void MVKCmdBeginRendering<N>::encode(MVKCommandEncoder* cmdEncoder) {
++	mvkEncodeIndirectCountClampsBeforeRenderPass(this, cmdEncoder);
+ 	cmdEncoder->beginRendering(this, &_renderingInfo);
+ }
+ 
+@@ -224,6 +228,7 @@ VkResult MVKCmdEndRendering::setContent(MVKCommandBuffer* cmdBuff) {
+ }
+ 
+ void MVKCmdEndRendering::encode(MVKCommandEncoder* cmdEncoder) {
++	cmdEncoder->_indirectCountClampPass = 0;
+ 	cmdEncoder->endRendering();
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommand.h b/MoltenVK/MoltenVK/Commands/MVKCommand.h
+index 76c52c9..b667626 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommand.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommand.h
+@@ -67,6 +67,15 @@ public:
+ 	/** Encodes this command on the specified command encoder. */
+ 	virtual void encode(MVKCommandEncoder* cmdEncoder) = 0;
+ 
++	/**
++	 * Called for each command inside a render pass just before the Metal render pass starts,
++	 * so a command can do compute work that would otherwise interrupt the render pass.
++	 */
++	virtual void encodeBeforeRenderPass(MVKCommandEncoder* cmdEncoder) {}
++
++	/** Returns whether this command ends a render pass. */
++	virtual bool endsRenderPass() { return false; }
++
+ protected:
+ 	friend MVKCommandBuffer;
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 4226a57..62faf94 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -508,6 +508,9 @@ public:
+ 	/** Indicates whether the current draw is an indexed draw. */
+ 	bool _isIndexedDraw;
+ 
++	/** Identifies the render pass whose indirect-count draws were clamped before it began; 0 when none. */
++	uint64_t _indirectCountClampPass = 0;
++
+ 	bool _transformFeedbackEnabled = false;
+ 	uint32_t _transformFeedbackBufferIndex = 19;
+ 	MVKMTLBufferBinding _transformFeedbackBinding;
