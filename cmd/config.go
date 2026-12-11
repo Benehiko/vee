@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -10,17 +11,19 @@ import (
 )
 
 var (
-	configSSHPort    int
-	configPointer    string
-	configCPUPinning string
-	configMemory     string
-	configCPUs       int
-	configNICMode    string
-	configNICBridge  string
-	configGPUVenus   bool
-	configAudio      bool
-	configQemuBinary string
-	configFullScreen bool
+	configSSHPort      int
+	configPointer      string
+	configCPUPinning   string
+	configMemory       string
+	configCPUs         int
+	configNICMode      string
+	configNICBridge    string
+	configGPUVenus     bool
+	configAudio        bool
+	configQemuBinary   string
+	configQemuEnv      []string
+	configQemuEnvUnset []string
+	configFullScreen   bool
 )
 
 var configCmd = &cobra.Command{
@@ -35,7 +38,7 @@ If omitted, the VM list opens and you can navigate to the VM you want to edit.
 With --ssh-port the change is made directly (no TUI): the port is saved to the
 VM's config and, if the VM is running on user-mode NAT, forwarded live via QMP
 so no restart is needed. --pointer, --gpu-venus, --audio, --full-screen,
---qemu-binary, --cpu-pinning, --memory, --cpus, and --nic-mode likewise skip the TUI and save
+--qemu-binary, --qemu-env, --qemu-env-unset, --cpu-pinning, --memory, --cpus, and --nic-mode likewise skip the TUI and save
 directly, taking effect on the VM's next start.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -90,6 +93,22 @@ directly, taking effect on the VM's next start.`,
 				return err
 			}
 			fmt.Printf("full screen set to %t; takes effect the next time %s starts\n", configFullScreen, name)
+			return nil
+		}
+		if cmd.Flags().Changed("qemu-env") || cmd.Flags().Changed("qemu-env-unset") {
+			if name == "" {
+				return fmt.Errorf("--qemu-env and --qemu-env-unset require a VM name")
+			}
+			mgr := vm.NewManager(prov)
+			env, err := mgr.SetQemuEnv(name, configQemuEnv, configQemuEnvUnset)
+			if err != nil {
+				return err
+			}
+			if len(env) == 0 {
+				fmt.Printf("qemu_env cleared; takes effect the next time %s starts\n", name)
+			} else {
+				fmt.Printf("qemu_env is now %s; takes effect the next time %s starts\n", strings.Join(env, " "), name)
+			}
 			return nil
 		}
 		if cmd.Flags().Changed("qemu-binary") {
@@ -183,6 +202,8 @@ func init() {
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
 	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
 	configCmd.Flags().StringVar(&configQemuBinary, "qemu-binary", "", "Run this VM with its own qemu-system binary instead of the vee-managed one, e.g. a test bundle's bin/qemu-system-aarch64; --qemu-binary= goes back to the managed build; applies on the next start")
+	configCmd.Flags().StringArrayVar(&configQemuEnv, "qemu-env", nil, "Set an environment variable for this VM's QEMU process, e.g. --qemu-env MVK_CONFIG_DEBUG=1; repeat for several, and a KEY already set is replaced; applies on the next start")
+	configCmd.Flags().StringArrayVar(&configQemuEnvUnset, "qemu-env-unset", nil, "Remove an environment variable set with --qemu-env, e.g. --qemu-env-unset MVK_CONFIG_DEBUG; applies on the next start")
 	configCmd.Flags().BoolVar(&configGPUVenus, "gpu-venus", false, "Turn Vulkan-over-virtio (Venus) on or off for a virtio-GPU VM, e.g. --gpu-venus=false; turning it off also clears host_mem; applies on the next start")
 	configCmd.Flags().IntVar(&configSSHPort, "ssh-port", 0, "Set the host port forwarded to VM port 22 (applied live to a running user-mode NAT VM)")
 	configCmd.Flags().StringVar(&configCPUPinning, "cpu-pinning", "", "Comma-separated host CPU indices to pin the VM's vCPU threads to, e.g. 2,3,4,5,6,7,8,9 (empty clears pinning); applies on the next start")
