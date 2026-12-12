@@ -221,6 +221,68 @@ To undo, move `libvulkan_virtio.so.stock` back, and run
 `sudo dnf downgrade mesa-vulkan-drivers mesa-filesystem` (and the other mesa
 packages it names).
 
+## Where a game's frame time goes
+
+These measurements come from an Apple M4 Max host and a Fedora 45 guest,
+with the Mesa patch above in the x86-64 driver and Proton games running
+under FEX.
+
+**Elden Ring** runs at 34 to 43 frames per second with the GPU about 55%
+busy; identical runs differ by up to 9 frames per second. Its main thread
+now sets the pace. A `perf` profile of that thread spends 59% in the game's
+own code, 17% in the guest kernel (waking other threads, about 4,000
+`FUTEX_WAKE` calls a second), 10% in Wine's ntdll, 1.5% in the Venus
+driver and 1% in vkd3d-proton. FEX translates the game's x86 code, so this
+is emulation cost, and no Venus change removes it. Three changes were
+measured and dropped: FEX's `HALFBARRIERTSOENABLED=0` and
+`DYNAMICL1CACHE=1` stayed within the noise, and the guest kernel option
+`nohlt` lowered the frame rate while QEMU used twice the host CPU. ntsync
+makes Elden Ring crash under FEX, so leave the module unloaded.
+
+**Onimusha: Way of the Sword** loads its save and plays at 14 to 17 frames
+per second, with the GPU about 55% busy and no guest thread above 27% of a
+CPU. The limit sits on the host, in the render server:
+
+- The ring thread that carries the game's submissions is busy 72% of the
+  time, and 60% of the time it is inside `vkQueueSubmit2`. MoltenVK records
+  Vulkan command buffers as a list and encodes the Metal commands only at
+  submit, on the calling thread, so the ring thread encodes each frame
+  before it reads the guest's next command. Most of that time goes to
+  `MVKCmdDrawIndexedIndirect` preparing draws and adding resources to
+  Metal's residency list.
+- Two more ring threads spend 93% of the time in
+  `vkCreateGraphicsPipelines`, waiting on Metal's shader compiler service.
+  The game keeps creating pipelines long after the load.
+
+Untested next steps: `--qemu-env MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0`
+moves MoltenVK's encoding to its own dispatch queue, so the ring thread
+returns at once, and a persistent pipeline cache would spare the shader
+compiles on later runs.
+
+Onimusha needs MoltenVK's fast math off, or its load hangs the GPU in one
+compute encoder:
+
+```sh
+vee config mydesk --qemu-env MVK_CONFIG_FAST_MATH_ENABLED=0
+```
+
+Even then a load can fail: Metal times out a command buffer after it warns
+that a shader exceeded the compiled variants footprint limit, or the game
+stalls with the GPU idle while its threads wait on one Windows critical
+section. The cause of both is open.
+
+To find the limit in another game, compare three views at once:
+
+- Host GPU: `ioreg -r -c IOAccelerator -d 1 | grep 'Device Utilization'`.
+- Host render server: `sample <pid> 5` on the busiest
+  `virgl_render_server --worker` process. Each `vkr-ring` thread serves one
+  guest thread; a ring thread that is rarely idle limits the game.
+- Guest threads: `top -H` and `sudo perf trace -s -p <pid>`. For a `perf`
+  profile of x86 code under FEX, start the game with
+  `FEX_BLOCKJITNAMING=1 FEX_DISKCACHE=0`. FEX then writes
+  `/tmp/perf-<pid>.map`, which names each translated block after its x86
+  address; match that address to a module in `/proc/<pid>/maps`.
+
 ## Troubleshooting
 
 - `~/.vee/vms/<vm>/qemu.log` holds QEMU's and the render server's output.
