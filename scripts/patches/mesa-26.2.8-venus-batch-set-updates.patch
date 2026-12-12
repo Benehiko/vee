@@ -1,0 +1,373 @@
+Venus: batch descriptor set updates per thread
+
+Every Venus call that goes to the renderer takes the ring mutex in
+vn_ring.c. vkd3d-proton and DXVK update descriptor sets at a high rate
+from many threads, and each vkUpdateDescriptorSets became one ring
+submission under that mutex. In a vee guest, Elden Ring's seven render
+threads each made about 6,000 futex calls a second on the ring mutex, a
+third of them contended; the threads spent their time waiting, the
+renderer's ring thread idled half the time, and the Mac's GPU was busy
+about 35% of the time at 20 frames per second.
+
+vkUpdateDescriptorSets and vkUpdateDescriptorSetWithTemplate now encode
+into a buffer owned by the calling thread, under a mutex only that thread
+and a flush take. Any other submission to the ring, and vn_ring_wait_all,
+first flushes every thread's buffer under the ring mutex. A batched update
+therefore reaches the ring before any command that a later call submits,
+from any thread, so the order the application sees is the order of its
+calls. Owners push their buffer onto a lock-free stack when it first holds
+commands; a flush takes the whole stack at once.
+
+Measured on Elden Ring (x86_64 driver under FEX, Apple M4 Max), two runs
+in each order: 14.8 and 21.4 frames per second without batching, 40.4 and
+34.2 with it. VN_PERF=no_set_update_batching turns batching off.
+
+--- a/src/virtio/vulkan/vn_common.c
++++ b/src/virtio/vulkan/vn_common.c
+@@ -57,6 +57,7 @@ static const struct debug_control vn_perf_options[] = {
+    { "no_async_image_format", VN_PERF_NO_ASYNC_IMAGE_FORMAT },
+    { "no_async_present", VN_PERF_NO_ASYNC_PRESENT },
+    { "no_timeline_sync", VN_PERF_NO_TIMELINE_SYNC },
++   { "no_set_update_batching", VN_PERF_NO_SET_UPDATE_BATCHING },
+    { NULL, 0 },
+    /* clang-format on */
+ };
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -147,6 +147,7 @@ enum vn_perf {
+    VN_PERF_NO_ASYNC_IMAGE_FORMAT = 1ull << 13,
+    VN_PERF_NO_ASYNC_PRESENT = 1ull << 14,
+    VN_PERF_NO_TIMELINE_SYNC = 1ull << 15,
++   VN_PERF_NO_SET_UPDATE_BATCHING = 1ull << 16,
+ };
+ 
+ typedef uint64_t vn_object_id;
+--- a/src/virtio/vulkan/vn_descriptor_set.c
++++ b/src/virtio/vulkan/vn_descriptor_set.c
+@@ -882,6 +882,37 @@ vn_descriptor_set_get_writes(uint32_t write_count,
+    return local->writes;
+ }
+ 
++/* Descriptor updates are frequent and asynchronous, and applications issue
++ * them from many threads at once.  Batching them per thread lets each update
++ * skip the ring mutex.
++ */
++static void
++vn_update_descriptor_sets(struct vn_device *dev,
++                          VkDevice device,
++                          uint32_t write_count,
++                          const VkWriteDescriptorSet *writes,
++                          uint32_t copy_count,
++                          const VkCopyDescriptorSet *copies)
++{
++   struct vn_ring *ring = dev->primary_ring;
++   if (!VN_PERF(NO_SET_UPDATE_BATCHING)) {
++      const size_t cmd_size = vn_sizeof_vkUpdateDescriptorSets(
++         device, write_count, writes, copy_count, copies);
++      void *cmd_data = vn_ring_batch_begin(ring, cmd_size);
++      if (cmd_data) {
++         struct vn_cs_encoder enc =
++            VN_CS_ENCODER_INITIALIZER_LOCAL(cmd_data, cmd_size);
++         vn_encode_vkUpdateDescriptorSets(&enc, 0, device, write_count,
++                                          writes, copy_count, copies);
++         vn_ring_batch_end(ring, cmd_size);
++         return;
++      }
++   }
++
++   vn_async_vkUpdateDescriptorSets(ring, device, write_count, writes,
++                                   copy_count, copies);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ vn_UpdateDescriptorSets(VkDevice device,
+                         uint32_t descriptorWriteCount,
+@@ -902,9 +933,9 @@ vn_UpdateDescriptorSets(VkDevice device,
+    pDescriptorWrites = vn_descriptor_set_get_writes(
+       descriptorWriteCount, pDescriptorWrites, VK_NULL_HANDLE, &local);
+ 
+-   vn_async_vkUpdateDescriptorSets(dev->primary_ring, device,
+-                                   descriptorWriteCount, pDescriptorWrites,
+-                                   descriptorCopyCount, pDescriptorCopies);
++   vn_update_descriptor_sets(dev, device, descriptorWriteCount,
++                             pDescriptorWrites, descriptorCopyCount,
++                             pDescriptorCopies);
+ 
+    STACK_ARRAY_FINISH(writes);
+    STACK_ARRAY_FINISH(img_infos);
+@@ -1179,8 +1210,8 @@ vn_UpdateDescriptorSetWithTemplate(
+    vn_descriptor_set_fill_update_with_template(templ, descriptorSet, pData,
+                                                &update);
+ 
+-   vn_async_vkUpdateDescriptorSets(
+-      dev->primary_ring, device, update.write_count, update.writes, 0, NULL);
++   vn_update_descriptor_sets(dev, device, update.write_count, update.writes,
++                             0, NULL);
+ 
+    STACK_ARRAY_FINISH(writes);
+    STACK_ARRAY_FINISH(img_infos);
+--- a/src/virtio/vulkan/vn_ring.c
++++ b/src/virtio/vulkan/vn_ring.c
+@@ -66,8 +66,42 @@ struct vn_ring {
+ 
+    int64_t last_notify;
+    int64_t next_notify;
++
++   /* Per-thread batches of asynchronous commands; see vn_ring_batch_begin.
++    * batches lists every batch, under batches_mutex.  pending is a stack of
++    * the batches holding commands, pushed by their owners without a lock and
++    * emptied at once by a flush under the ring mutex.
++    */
++   uint64_t serial;
++   mtx_t batches_mutex;
++   struct list_head batches;
++   struct vn_ring_batch *_Atomic pending;
++   uint32_t batch_limit;
++};
++
++/* A flush holds ring->mutex and then takes batch->mutex.  An owner holds
++ * batch->mutex from vn_ring_batch_begin to vn_ring_batch_end and takes no
++ * other lock meanwhile.
++ */
++struct vn_ring_batch {
++   struct list_head head;
++   struct vn_ring_batch *next_pending;
++   bool queued;
++   mtx_t mutex;
++   thrd_t owner;
++   uint8_t *data;
++   uint32_t size;
++   uint32_t capacity;
++};
++
++struct vn_ring_batch_tls {
++   uint64_t serial;
++   struct vn_ring_batch *batch;
+ };
+ 
++static atomic_uint_fast64_t vn_ring_serial_next = 1;
++static thread_local struct vn_ring_batch_tls vn_ring_batch_tls;
++
+ struct vn_ring_submit {
+    uint32_t seqno;
+ 
+@@ -205,9 +239,14 @@ vn_ring_wait_seqno(struct vn_ring *ring, uint32_t seqno)
+    } while (true);
+ }
+ 
++static void
++vn_ring_flush_batches(struct vn_ring *ring);
++
+ void
+ vn_ring_wait_all(struct vn_ring *ring)
+ {
++   vn_ring_flush_batches(ring);
++
+    /* load from tail rather than ring->cur for atomicity */
+    const uint32_t pending_seqno =
+       atomic_load_explicit(ring->shared.tail, memory_order_relaxed);
+@@ -336,6 +375,12 @@ vn_ring_create(struct vn_instance *instance,
+    mtx_init(&ring->roundtrip_mutex, mtx_plain);
+    ring->roundtrip_next = 1;
+ 
++   ring->serial = atomic_fetch_add(&vn_ring_serial_next, 1);
++   mtx_init(&ring->batches_mutex, mtx_plain);
++   list_inithead(&ring->batches);
++   atomic_init(&ring->pending, NULL);
++   ring->batch_limit = MIN2(ring->direct_size, 64 * 1024);
++
+    /* VkRingPriorityInfoMESA support requires
+     * VK_MESA_VENUS_PROTOCOL_SPEC_VERSION >= 2  */
+    int prio = 0;
+@@ -388,6 +433,15 @@ vn_ring_destroy(struct vn_ring *ring)
+ 
+    const VkAllocationCallbacks *alloc = &ring->instance->base.vk.alloc;
+ 
++   vn_ring_flush_batches(ring);
++   list_for_each_entry_safe(struct vn_ring_batch, batch, &ring->batches,
++                            head) {
++      mtx_destroy(&batch->mutex);
++      free(batch->data);
++      free(batch);
++   }
++   mtx_destroy(&ring->batches_mutex);
++
+    uint32_t destroy_ring_data[4];
+    struct vn_cs_encoder local_enc = VN_CS_ENCODER_INITIALIZER_LOCAL(
+       destroy_ring_data, sizeof(destroy_ring_data));
+@@ -682,11 +736,142 @@ vn_ring_roundtrip_locked(struct vn_ring *ring)
+    vn_ring_submit_locked(ring, &local_enc, NULL, NULL);
+ }
+ 
++static void
++vn_ring_flush_batches_locked(struct vn_ring *ring)
++{
++   if (!atomic_load_explicit(&ring->pending, memory_order_relaxed))
++      return;
++
++   struct vn_ring_batch *batch =
++      atomic_exchange_explicit(&ring->pending, NULL, memory_order_acquire);
++   while (batch) {
++      mtx_lock(&batch->mutex);
++      struct vn_ring_batch *next = batch->next_pending;
++      if (batch->size) {
++         struct vn_cs_encoder enc =
++            VN_CS_ENCODER_INITIALIZER_LOCAL(batch->data, batch->size);
++         enc.cur = batch->data + batch->size;
++         vn_cs_encoder_commit(&enc);
++         vn_ring_submit_locked(ring, &enc, NULL, NULL);
++         batch->size = 0;
++      }
++      batch->queued = false;
++      mtx_unlock(&batch->mutex);
++      batch = next;
++   }
++}
++
++static void
++vn_ring_flush_batches(struct vn_ring *ring)
++{
++   if (!atomic_load_explicit(&ring->pending, memory_order_acquire))
++      return;
++
++   mtx_lock(&ring->mutex);
++   vn_ring_flush_batches_locked(ring);
++   mtx_unlock(&ring->mutex);
++}
++
++static struct vn_ring_batch *
++vn_ring_get_batch(struct vn_ring *ring)
++{
++   struct vn_ring_batch_tls *tls = &vn_ring_batch_tls;
++   if (likely(tls->serial == ring->serial))
++      return tls->batch;
++
++   /* A thread keeps one batch per ring, found again after it used another
++    * ring.  A new thread may inherit the batch of an exited thread with the
++    * same id, which is harmless.
++    */
++   const thrd_t self = thrd_current();
++   struct vn_ring_batch *found = NULL;
++   mtx_lock(&ring->batches_mutex);
++   list_for_each_entry(struct vn_ring_batch, batch, &ring->batches, head) {
++      if (thrd_equal(batch->owner, self)) {
++         found = batch;
++         break;
++      }
++   }
++   if (!found) {
++      found = calloc(1, sizeof(*found));
++      if (found) {
++         mtx_init(&found->mutex, mtx_plain);
++         found->owner = self;
++         list_addtail(&found->head, &ring->batches);
++      }
++   }
++   mtx_unlock(&ring->batches_mutex);
++
++   if (found) {
++      tls->serial = ring->serial;
++      tls->batch = found;
++   }
++   return found;
++}
++
++void *
++vn_ring_batch_begin(struct vn_ring *ring, size_t cmd_size)
++{
++   if (!cmd_size || cmd_size > ring->batch_limit)
++      return NULL;
++
++   struct vn_ring_batch *batch = vn_ring_get_batch(ring);
++   if (!batch)
++      return NULL;
++
++   mtx_lock(&batch->mutex);
++   while (batch->size + cmd_size > ring->batch_limit) {
++      /* Taking the ring mutex waits out any flush that has already taken
++       * this batch off the pending stack.
++       */
++      mtx_unlock(&batch->mutex);
++      mtx_lock(&ring->mutex);
++      vn_ring_flush_batches_locked(ring);
++      mtx_unlock(&ring->mutex);
++      mtx_lock(&batch->mutex);
++   }
++
++   const uint32_t needed = batch->size + cmd_size;
++   if (needed > batch->capacity) {
++      uint32_t capacity = MAX2(batch->capacity, 4096);
++      while (capacity < needed)
++         capacity *= 2;
++      uint8_t *data = realloc(batch->data, capacity);
++      if (!data) {
++         mtx_unlock(&batch->mutex);
++         return NULL;
++      }
++      batch->data = data;
++      batch->capacity = capacity;
++   }
++
++   return batch->data + batch->size;
++}
++
++void
++vn_ring_batch_end(struct vn_ring *ring, size_t cmd_size)
++{
++   struct vn_ring_batch *batch = vn_ring_batch_tls.batch;
++   batch->size += cmd_size;
++   if (!batch->queued) {
++      batch->queued = true;
++      struct vn_ring_batch *head =
++         atomic_load_explicit(&ring->pending, memory_order_relaxed);
++      do {
++         batch->next_pending = head;
++      } while (!atomic_compare_exchange_weak_explicit(
++         &ring->pending, &head, batch, memory_order_release,
++         memory_order_relaxed));
++   }
++   mtx_unlock(&batch->mutex);
++}
++
+ VkResult
+ vn_ring_submit_command_simple(struct vn_ring *ring,
+                               const struct vn_cs_encoder *cs)
+ {
+    mtx_lock(&ring->mutex);
++   vn_ring_flush_batches_locked(ring);
+    VkResult result = vn_ring_submit_locked(ring, cs, NULL, NULL);
+    mtx_unlock(&ring->mutex);
+ 
+@@ -734,6 +919,7 @@ vn_ring_submit_command(struct vn_ring *ring,
+    }
+ 
+    mtx_lock(&ring->mutex);
++   vn_ring_flush_batches_locked(ring);
+    if (submit->reply_size) {
+       vn_ring_set_reply_shmem_locked(ring, submit->reply_shmem, reply_offset,
+                                      submit->reply_size);
+--- a/src/virtio/vulkan/vn_ring.h
++++ b/src/virtio/vulkan/vn_ring.h
+@@ -124,6 +124,22 @@ VkResult
+ vn_ring_submit_command_simple(struct vn_ring *ring,
+                               const struct vn_cs_encoder *cs);
+ 
++/* Batched asynchronous commands.
++ *
++ * vn_ring_batch_begin returns space for cmd_size bytes of encoded commands
++ * in a batch owned by the calling thread, or NULL when the caller must
++ * submit the command directly.  The caller encodes into the space and calls
++ * vn_ring_batch_end.  The batch reaches the ring, in order, before any other
++ * command submitted to the ring afterwards by any thread, so a batched
++ * command is ordered as if it had been submitted when its call returned.
++ * Only commands without a reply and without shmem references may be batched.
++ */
++void *
++vn_ring_batch_begin(struct vn_ring *ring, size_t cmd_size);
++
++void
++vn_ring_batch_end(struct vn_ring *ring, size_t cmd_size);
++
+ VkResult
+ vn_ring_submit_roundtrip(struct vn_ring *ring, uint64_t *roundtrip_seqno);
+ 
