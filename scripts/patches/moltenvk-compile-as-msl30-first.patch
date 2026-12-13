@@ -1,0 +1,73 @@
+Compile shaders as MSL 3.0 first.
+
+Metal's compiler takes several times longer over a source when the language
+version is 3.2 or later. 120 shaders from a Direct3D 9 game under DXVK took
+231 ms each on average as MSL 4.0, the version MoltenVK picks on macOS 26, and
+62 ms as MSL 3.0, on an M4 Max with macOS 27.2. A game stalls for that long
+whenever it first draws with a new shader.
+
+Nearly every shader that SPIRV-Cross emits for MSL 4.0 is valid MSL 3.0. One
+that is not fails to compile, and MoltenVK then compiles it as before.
+MVK_CONFIG_COMPILE_AS_MSL30_FIRST=0 turns the first attempt off.
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index a75dfb68..6dd41b80 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -554,6 +554,17 @@ MVKShaderModule::~MVKShaderModule() {
+ #pragma mark -
+ #pragma mark MVKShaderLibraryCompiler
+ 
++// Metal takes several times longer to compile a source as MSL 3.2 or later than as MSL 3.0.
++// A source that needs a later version fails as MSL 3.0, and compiles again as the version it was
++// written for. Set MVK_CONFIG_COMPILE_AS_MSL30_FIRST=0 to turn this off.
++static bool compilesAsMSL30First() {
++	static const bool enabled = [] {
++		const char* env = getenv("MVK_CONFIG_COMPILE_AS_MSL30_FIRST");
++		return !(env && env[0] == '0');
++	}();
++	return enabled;
++}
++
+ id<MTLLibrary> MVKShaderLibraryCompiler::newMTLLibrary(NSString* mslSourceCode,
+ 													   const SPIRVToMSLConversionResultInfo& shaderConversionResults,
+ 													   const vector<pair<MSLSpecializationMacroInfo, MVKShaderMacroValue>>& specializationMacroDef) {
+@@ -579,12 +590,32 @@ id<MTLLibrary> MVKShaderLibraryCompiler::newMTLLibrary(NSString* mslSourceCode,
+ 				}
+ 				logCompilation(mtlCompileOptions);
+ 
+-				[mtlDev newLibraryWithSource: mslSourceCode
+-									options: mtlCompileOptions
+-						completionHandler: ^(id<MTLLibrary> mtlLib, NSError* error) {
+-							bool isLate = compileComplete(mtlLib, error);
+-							if (isLate) { destroy(); }
+-						}];
++				MTLNewLibraryCompletionHandler onComplete = ^(id<MTLLibrary> mtlLib, NSError* error) {
++					bool isLate = compileComplete(mtlLib, error);
++					if (isLate) { destroy(); }
++				};
++
++				if (compilesAsMSL30First() && mtlCompileOptions.languageVersion > MTLLanguageVersion3_0) {
++					MTLCompileOptions* msl30Options = [[mtlCompileOptions copy] autorelease];
++					msl30Options.languageVersion = MTLLanguageVersion3_0;
++					[mtlDev newLibraryWithSource: mslSourceCode
++										 options: msl30Options
++							   completionHandler: ^(id<MTLLibrary> mtlLib, NSError* error) {
++								   if (mtlLib) {
++									   onComplete(mtlLib, error);
++								   } else {
++									   @synchronized (mtlDev) {
++										   [mtlDev newLibraryWithSource: mslSourceCode
++																options: mtlCompileOptions
++													  completionHandler: onComplete];
++									   }
++								   }
++							   }];
++				} else {
++					[mtlDev newLibraryWithSource: mslSourceCode
++										 options: mtlCompileOptions
++							   completionHandler: onComplete];
++				}
+ 			}
+ 		}
+ 	});
