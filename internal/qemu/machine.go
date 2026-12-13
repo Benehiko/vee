@@ -70,6 +70,7 @@ type BaseMachine struct {
 	uefi         *UEFI
 	qmpSocket    string
 	qgaSocket    string
+	clipboard    bool // share the host clipboard through qemu-vdagent
 	memfd        *MemfdBackend
 	vfioDevices  []*VFIODevice
 	tpm          *TPM
@@ -535,12 +536,21 @@ func (q *BaseMachine) Args() []string {
 	args = append(args, "-chardev", fmt.Sprintf("file,id=serial0,path=%s,signal=off", serialLog))
 	args = append(args, "-serial", "chardev:serial0")
 
+	return append(args, q.controlArgs()...)
+}
+
+// controlArgs returns the virtio-serial channels to the guest: the guest agent
+// and the shared clipboard.
+func (q *BaseMachine) controlArgs() []string {
+	var args []string
 	if q.qgaSocket != "" {
 		args = append(args, "-device", "virtio-serial-pci,id=virtio-serial0")
 		args = append(args, "-chardev", qgaChardevArg(q.qgaSocket))
 		args = append(args, "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0")
 	}
-
+	if q.clipboard {
+		args = append(args, clipboardArgs()...)
+	}
 	return args
 }
 

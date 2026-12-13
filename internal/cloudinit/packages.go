@@ -19,8 +19,9 @@ const (
 	CategoryDevbox        PackageCategory = "devbox"
 	CategoryServer        PackageCategory = "server"
 	// CategoryDesktop holds the GL/Vulkan userspace drivers a graphical guest
-	// needs for accelerated virtio-gpu (virgl). The desktop environment itself
-	// is installed via the desktop template's runcmd (group install), not here.
+	// needs for accelerated virtio-gpu (virgl), and the agent behind vee's
+	// shared clipboard. The desktop environment itself is installed via the
+	// desktop template's runcmd (group install), not here.
 	CategoryDesktop PackageCategory = "desktop"
 )
 
@@ -74,6 +75,7 @@ var packageMap = map[Distro]map[PackageCategory][]string{
 			"libgl1-mesa-dri",
 			"mesa-vulkan-drivers",
 			"vulkan-tools",
+			"spice-vdagent",
 		},
 	},
 	Fedora: {
@@ -116,6 +118,7 @@ var packageMap = map[Distro]map[PackageCategory][]string{
 			"mesa-libEGL",
 			"vulkan-tools",
 			"glx-utils",
+			"spice-vdagent",
 		},
 	},
 	Arch: {

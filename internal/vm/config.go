@@ -346,6 +346,9 @@ type VMConfig struct {
 	// Audio attaches an output-only sound card played through the host's
 	// audio API (Core Audio on macOS). QEMU backend only.
 	Audio bool `yaml:"audio,omitempty"         json:"audio,omitempty"`
+	// NoClipboard keeps the host clipboard out of the guest. vee shares it by
+	// default with windowed QEMU guests on macOS.
+	NoClipboard bool `yaml:"no_clipboard,omitempty" json:"no_clipboard,omitempty"`
 	// InstallDevices are -device values attached only while the install is
 	// pending, then stripped from the config on the first start after it
 	// completes — like InstallISO disks. E.g. a bootstrap VGA adapter that

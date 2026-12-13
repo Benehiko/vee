@@ -2187,6 +2187,14 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 		opts = append(opts, qemu.WithQGASocket(qgaSock))
 	}
 
+	clipboardBinary := cfg.QemuBinary
+	if clipboardBinary == "" {
+		clipboardBinary = m.provider.Config().QemuBinaryPath
+	}
+	if !emulated {
+		opts = append(opts, m.clipboardOptions(ctx, cfg, clipboardBinary)...)
+	}
+
 	// Extra devices (e.g. virtio-serial-pci for guest agent)
 	for _, dev := range cfg.ExtraDevices {
 		opts = append(opts, qemu.WithDevice(dev))

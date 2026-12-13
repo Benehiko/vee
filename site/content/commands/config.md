@@ -25,4 +25,7 @@ vee config
 
 # Open the VM window in full screen from its next start (--full-screen=false undoes it)
 vee config myvm --full-screen
+
+# Stop sharing the Mac's clipboard with the VM (--clipboard shares it again)
+vee config myvm --clipboard=false
 ```

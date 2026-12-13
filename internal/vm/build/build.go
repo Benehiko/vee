@@ -103,6 +103,8 @@ type Opts struct {
 	FullScreen bool
 	// Audio attaches an output-only sound card played through the host.
 	Audio bool
+	// NoClipboard keeps the host clipboard out of the guest.
+	NoClipboard bool
 	// HeliosSetup is the host path to HeliosSetup.exe for GPU mode helios
 	// (windows template only).
 	HeliosSetup string
@@ -658,6 +660,9 @@ func applyOverrides(ctx context.Context, cfg *vm.VMConfig, opts Opts, prov provi
 			return fmt.Errorf("--audio needs the %s backend (this VM uses %s)", backend.QEMU, cfg.BackendName())
 		}
 		cfg.Audio = true
+	}
+	if opts.NoClipboard {
+		cfg.NoClipboard = true
 	}
 	if opts.HostMem != "" {
 		cfg.GPU.HostMem = opts.HostMem

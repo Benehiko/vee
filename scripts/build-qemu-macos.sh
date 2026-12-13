@@ -42,9 +42,11 @@ echo "==> Installing build dependencies via Homebrew"
 # Best-effort: a failure fetching one unrelated tap must not abort the build;
 # the installs below fail on their own if the formulae are truly unavailable.
 brew update || echo "warning: brew update failed; continuing with existing formulae" >&2
-# Base QEMU build deps.
+# Base QEMU build deps. spice-protocol is headers only: QEMU needs them for the
+# qemu-vdagent chardev behind vee's shared clipboard (--enable-spice-protocol
+# fails the build when they are missing).
 brew install meson ninja pkg-config glib pixman dtc capstone libslirp \
-  jpeg-turbo libpng curl ncurses dylibbundler bzip2
+  jpeg-turbo libpng curl ncurses dylibbundler bzip2 spice-protocol
 
 # virglrenderer >= 1.0 + ANGLE (GLES->Metal) + patched libepoxy for accelerated
 # virtio-gpu. QEMU 10.x's virtio-gpu-virgl.c requires VIRGL_VERSION_MAJOR >= 1
@@ -343,6 +345,8 @@ else
   GL_CONFIGURE=(--disable-virglrenderer)
   GLFLAGS=""
 fi
+# vee does not use the apple-gfx device, and the macOS 27 SDK no longer has the
+# ParavirtualizedGraphics types it needs, hence --disable-pvg.
 # Homebrew prefixes contain no spaces, so word-splitting $GLFLAGS is intentional.
 # shellcheck disable=SC2086
 ./configure \
@@ -353,6 +357,8 @@ fi
   --enable-hvf \
   --enable-slirp \
   --enable-curl \
+  --enable-spice-protocol \
+  --disable-pvg \
   --disable-docs \
   --disable-debug-info \
   $GLFLAGS
@@ -531,7 +537,7 @@ QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSI
 RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
   bash "$SCRIPT_DIR/qemu-bundle-license.sh" "$BUNDLE" "$WORK/qemu-${QEMU_VERSION}" "$QEMU_VERSION" \
     --target-list=aarch64-softmmu --enable-cocoa --enable-opengl --enable-virglrenderer \
-    --enable-hvf --enable-slirp --enable-curl --disable-docs --disable-debug-info
+    --enable-hvf --enable-slirp --enable-curl --enable-spice-protocol --disable-pvg --disable-docs --disable-debug-info
 
 echo "==> Packaging $ASSET.tar.gz"
 mkdir -p "$OUT"
