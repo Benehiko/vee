@@ -122,6 +122,7 @@ func (m *Manager) RunDaemon(ctx context.Context) error {
 	defer m.stopAllSSHProxies()
 	m.reconcileTunnels(ctx)
 	defer m.stopAllTunnels()
+	m.reconcileGamepadBridges()
 
 	// The vhost router publishes HTTP background tunnels under
 	// <service>.<host> names. It is best-effort: binding :80 needs
@@ -169,6 +170,7 @@ func (m *Manager) RunDaemon(ctx context.Context) error {
 			reconcileInhibitor()
 			m.reconcileSSHProxies(ctx)
 			m.reconcileTunnels(ctx)
+			m.reconcileGamepadBridges()
 		}
 	}
 }

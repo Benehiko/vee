@@ -1,11 +1,17 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/Benehiko/vee/internal/gamepad"
+	"github.com/Benehiko/vee/internal/platform"
 	"github.com/Benehiko/vee/internal/tui"
 	"github.com/Benehiko/vee/internal/vm"
 )
@@ -25,7 +31,185 @@ var (
 	configQemuEnv      []string
 	configQemuEnvUnset []string
 	configFullScreen   bool
+	configGamepad      bool
 )
+
+// configOption is one setting vee config can change without the TUI.
+type configOption struct {
+	// flags lists the flags that ask for the change; any one of them does.
+	flags []string
+	// change builds the config edit from the flag values.
+	change func() (vm.ConfigChange, error)
+	// done describes the saved setting.
+	done func(cfg *vm.VMConfig) string
+	// live, when set, brings the change to a running VM. It reports false when
+	// the change waits for the next start.
+	live func(ctx context.Context, mgr *vm.Manager, name string) (bool, error)
+}
+
+// always wraps a change that cannot fail to build.
+func always(c func() vm.ConfigChange) func() (vm.ConfigChange, error) {
+	return func() (vm.ConfigChange, error) { return c(), nil }
+}
+
+// configOptions lists the settings in the order vee config applies them.
+// qemu-binary comes before gpu-venus, whose check depends on it.
+var configOptions = []configOption{
+	{
+		flags:  []string{"memory"},
+		change: always(func() vm.ConfigChange { return vm.SetMemory(configMemory) }),
+		done:   func(cfg *vm.VMConfig) string { return "memory set to " + cfg.Memory },
+	},
+	{
+		flags:  []string{"cpus"},
+		change: always(func() vm.ConfigChange { return vm.SetCPUs(configCPUs) }),
+		done:   func(cfg *vm.VMConfig) string { return fmt.Sprintf("cpus set to %d", cfg.CPUs) },
+	},
+	{
+		flags: []string{"cpu-pinning"},
+		change: func() (vm.ConfigChange, error) {
+			cpus, err := vm.ParseCPUPinning(configCPUPinning)
+			return vm.SetCPUPinning(cpus), err
+		},
+		done: func(cfg *vm.VMConfig) string {
+			if len(cfg.CPUPinning) == 0 {
+				return "CPU pinning cleared"
+			}
+			return "CPU pinning set to " + configCPUPinning
+		},
+	},
+	{
+		flags: []string{"nic-mode", "nic-bridge"},
+		change: func() (vm.ConfigChange, error) {
+			if configNICBridge != "" && configNICMode != "bridge" {
+				return nil, errors.New("--nic-bridge needs --nic-mode=bridge")
+			}
+			return vm.SetNICMode(configNICMode, configNICBridge), nil
+		},
+		done: func(cfg *vm.VMConfig) string { return "nic mode set to " + cfg.NIC.Mode },
+	},
+	{
+		flags:  []string{"ssh-port"},
+		change: always(func() vm.ConfigChange { return vm.SetSSHPort(configSSHPort) }),
+		done:   func(cfg *vm.VMConfig) string { return fmt.Sprintf("SSH port set to %d", cfg.SSHPort) },
+		live: func(ctx context.Context, mgr *vm.Manager, name string) (bool, error) {
+			return mgr.ApplySSHPort(ctx, name)
+		},
+	},
+	{
+		flags:  []string{"qemu-binary"},
+		change: always(func() vm.ConfigChange { return vm.SetQemuBinary(configQemuBinary) }),
+		done: func(cfg *vm.VMConfig) string {
+			if cfg.QemuBinary == "" {
+				return "qemu binary cleared, back to the vee-managed QEMU"
+			}
+			return "qemu binary set to " + cfg.QemuBinary
+		},
+	},
+	{
+		flags:  []string{"qemu-env", "qemu-env-unset"},
+		change: always(func() vm.ConfigChange { return vm.SetQemuEnv(configQemuEnv, configQemuEnvUnset) }),
+		done: func(cfg *vm.VMConfig) string {
+			if len(cfg.QemuEnv) == 0 {
+				return "qemu_env cleared"
+			}
+			return "qemu_env is now " + strings.Join(cfg.QemuEnv, " ")
+		},
+	},
+	{
+		flags:  []string{"gpu-venus"},
+		change: always(func() vm.ConfigChange { return vm.SetVenus(configGPUVenus) }),
+		done:   func(cfg *vm.VMConfig) string { return "venus turned " + onOff(cfg.GPU.Venus) },
+	},
+	{
+		flags:  []string{"pointer"},
+		change: always(func() vm.ConfigChange { return vm.SetPointer(configPointer) }),
+		done:   func(cfg *vm.VMConfig) string { return "pointer set to " + cfg.GPU.Pointer },
+	},
+	{
+		flags:  []string{"full-screen"},
+		change: always(func() vm.ConfigChange { return vm.SetFullScreen(configFullScreen) }),
+		done:   func(cfg *vm.VMConfig) string { return "full screen turned " + onOff(cfg.GPU.FullScreen) },
+	},
+	{
+		flags:  []string{"audio"},
+		change: always(func() vm.ConfigChange { return vm.SetAudio(configAudio) }),
+		done:   func(cfg *vm.VMConfig) string { return "audio turned " + onOff(cfg.Audio) },
+	},
+	{
+		flags:  []string{"clipboard"},
+		change: always(func() vm.ConfigChange { return vm.SetClipboard(configClipboard) }),
+		done:   func(cfg *vm.VMConfig) string { return "clipboard sharing turned " + onOff(!cfg.NoClipboard) },
+	},
+	{
+		flags: []string{"gamepad"},
+		change: func() (vm.ConfigChange, error) {
+			// The bridge runs in the background, so a missing helper would
+			// only show in its log.
+			if configGamepad && platform.IsMacOS() {
+				if _, err := gamepad.FindHelper(); err != nil {
+					return nil, err
+				}
+			}
+			return vm.SetGamepad(configGamepad), nil
+		},
+		done: func(cfg *vm.VMConfig) string { return "gamepad turned " + onOff(cfg.Gamepad) },
+		live: func(_ context.Context, mgr *vm.Manager, name string) (bool, error) {
+			if err := mgr.StartGamepadBridge(name); err != nil {
+				return false, err
+			}
+			return mgr.IsRunning(name), nil
+		},
+	},
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// applyConfigOptions makes the given changes to the VM in one save, so either
+// all of them land or none does, then brings what it can to a running VM.
+func applyConfigOptions(ctx context.Context, out io.Writer, mgr *vm.Manager, name string, options []configOption) error {
+	changes := make([]vm.ConfigChange, 0, len(options))
+	for _, o := range options {
+		c, err := o.change()
+		if err != nil {
+			return err
+		}
+		changes = append(changes, c)
+	}
+	if err := mgr.UpdateConfig(name, changes...); err != nil {
+		return err
+	}
+	cfg, err := mgr.LoadConfig(name)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	waiting := false
+	for _, o := range options {
+		applied := false
+		if o.live != nil {
+			if applied, err = o.live(ctx, mgr, name); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if applied {
+			_, _ = fmt.Fprintf(out, "%s, applied to the running VM\n", o.done(cfg))
+			continue
+		}
+		waiting = true
+		_, _ = fmt.Fprintln(out, o.done(cfg))
+	}
+	if waiting {
+		_, _ = fmt.Fprintf(out, "saved; takes effect the next time %s starts\n", name)
+	}
+	return errors.Join(errs...)
+}
 
 var configCmd = &cobra.Command{
 	Use:               "config [name]",
@@ -36,176 +220,30 @@ var configCmd = &cobra.Command{
 If a VM name is supplied the editor opens immediately.
 If omitted, the VM list opens and you can navigate to the VM you want to edit.
 
-With --ssh-port the change is made directly (no TUI): the port is saved to the
-VM's config and, if the VM is running on user-mode NAT, forwarded live via QMP
-so no restart is needed. --pointer, --gpu-venus, --audio, --clipboard, --full-screen,
---qemu-binary, --qemu-env, --qemu-env-unset, --cpu-pinning, --memory, --cpus, and --nic-mode likewise skip the TUI and save
-directly, taking effect on the VM's next start.`,
-	Args: cobra.MaximumNArgs(1),
+With any option below, vee makes the change directly and opens no TUI. Give as
+many options as you like in one call: vee saves all of them, or none when one
+does not fit the VM. Changes take effect on the VM's next start, except two
+that also reach a running VM: --gamepad, and --ssh-port on user-mode NAT.`,
+	Example: `  vee config mydesk --memory 16G --cpus 8 --audio --gamepad`,
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		var asked []configOption
+		for _, o := range configOptions {
+			if slices.ContainsFunc(o.flags, cmd.Flags().Changed) {
+				asked = append(asked, o)
+			}
+		}
 		name := ""
 		if len(args) == 1 {
 			name = args[0]
 		}
-		if cmd.Flags().Changed("ssh-port") {
-			if name == "" {
-				return fmt.Errorf("--ssh-port requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			applied, err := mgr.SetSSHPort(cmd.Context(), name, configSSHPort)
-			if err != nil {
-				return err
-			}
-			if applied {
-				fmt.Printf("SSH port set to %d and applied to the running VM — ssh -p %d 127.0.0.1\n", configSSHPort, configSSHPort)
-			} else {
-				fmt.Printf("SSH port set to %d; takes effect the next time %s starts\n", configSSHPort, name)
-			}
-			return nil
+		if len(asked) == 0 {
+			return tui.RunConfigEditor(cmd.Context(), prov, name)
 		}
-		if cmd.Flags().Changed("pointer") {
-			if name == "" {
-				return fmt.Errorf("--pointer requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetPointer(name, configPointer); err != nil {
-				return err
-			}
-			fmt.Printf("pointer set to %s; takes effect the next time %s starts\n", configPointer, name)
-			return nil
+		if name == "" {
+			return fmt.Errorf("--%s needs a VM name", asked[0].flags[0])
 		}
-		if cmd.Flags().Changed("audio") {
-			if name == "" {
-				return fmt.Errorf("--audio requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetAudio(name, configAudio); err != nil {
-				return err
-			}
-			fmt.Printf("audio set to %t; takes effect the next time %s starts\n", configAudio, name)
-			return nil
-		}
-		if cmd.Flags().Changed("clipboard") {
-			if name == "" {
-				return fmt.Errorf("--clipboard requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetClipboard(name, configClipboard); err != nil {
-				return err
-			}
-			fmt.Printf("clipboard sharing set to %t; takes effect the next time %s starts\n", configClipboard, name)
-			return nil
-		}
-		if cmd.Flags().Changed("full-screen") {
-			if name == "" {
-				return fmt.Errorf("--full-screen requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetFullScreen(name, configFullScreen); err != nil {
-				return err
-			}
-			fmt.Printf("full screen set to %t; takes effect the next time %s starts\n", configFullScreen, name)
-			return nil
-		}
-		if cmd.Flags().Changed("qemu-env") || cmd.Flags().Changed("qemu-env-unset") {
-			if name == "" {
-				return fmt.Errorf("--qemu-env and --qemu-env-unset require a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			env, err := mgr.SetQemuEnv(name, configQemuEnv, configQemuEnvUnset)
-			if err != nil {
-				return err
-			}
-			if len(env) == 0 {
-				fmt.Printf("qemu_env cleared; takes effect the next time %s starts\n", name)
-			} else {
-				fmt.Printf("qemu_env is now %s; takes effect the next time %s starts\n", strings.Join(env, " "), name)
-			}
-			return nil
-		}
-		if cmd.Flags().Changed("qemu-binary") {
-			if name == "" {
-				return fmt.Errorf("--qemu-binary requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetQemuBinary(name, configQemuBinary); err != nil {
-				return err
-			}
-			if configQemuBinary == "" {
-				fmt.Printf("qemu binary cleared; %s uses the vee-managed QEMU from its next start\n", name)
-			} else {
-				fmt.Printf("qemu binary set; takes effect the next time %s starts\n", name)
-			}
-			return nil
-		}
-		if cmd.Flags().Changed("gpu-venus") {
-			if name == "" {
-				return fmt.Errorf("--gpu-venus requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetVenus(name, configGPUVenus); err != nil {
-				return err
-			}
-			state := "off"
-			if configGPUVenus {
-				state = "on"
-			}
-			fmt.Printf("venus turned %s; takes effect the next time %s starts\n", state, name)
-			return nil
-		}
-		if cmd.Flags().Changed("cpu-pinning") {
-			if name == "" {
-				return fmt.Errorf("--cpu-pinning requires a VM name")
-			}
-			cpus, err := vm.ParseCPUPinning(configCPUPinning)
-			if err != nil {
-				return err
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetCPUPinning(name, cpus); err != nil {
-				return err
-			}
-			if len(cpus) == 0 {
-				fmt.Printf("CPU pinning cleared; takes effect the next time %s starts\n", name)
-			} else {
-				fmt.Printf("CPU pinning set to %s; takes effect the next time %s starts\n", configCPUPinning, name)
-			}
-			return nil
-		}
-		if cmd.Flags().Changed("memory") {
-			if name == "" {
-				return fmt.Errorf("--memory requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetMemory(name, configMemory); err != nil {
-				return err
-			}
-			fmt.Printf("memory set to %s; takes effect the next time %s starts\n", configMemory, name)
-			return nil
-		}
-		if cmd.Flags().Changed("cpus") {
-			if name == "" {
-				return fmt.Errorf("--cpus requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetCPUs(name, configCPUs); err != nil {
-				return err
-			}
-			fmt.Printf("cpus set to %d; takes effect the next time %s starts\n", configCPUs, name)
-			return nil
-		}
-		if cmd.Flags().Changed("nic-mode") {
-			if name == "" {
-				return fmt.Errorf("--nic-mode requires a VM name")
-			}
-			mgr := vm.NewManager(prov)
-			if err := mgr.SetNICMode(name, configNICMode, configNICBridge); err != nil {
-				return err
-			}
-			fmt.Printf("nic mode set to %s; takes effect the next time %s starts\n", configNICMode, name)
-			return nil
-		}
-		return tui.RunConfigEditor(cmd.Context(), prov, name)
+		return applyConfigOptions(cmd.Context(), cmd.OutOrStdout(), vm.NewManager(prov), name, asked)
 	},
 }
 
@@ -214,6 +252,7 @@ func init() {
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
 	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
 	configCmd.Flags().BoolVar(&configClipboard, "clipboard", true, "Share the host clipboard (text) with a windowed guest on macOS, or stop with --clipboard=false; applies on the next start")
+	configCmd.Flags().BoolVar(&configGamepad, "gamepad", false, "Attach the game controller connected to this Mac to a Linux VM whenever the VM runs, or stop with --gamepad=false; applies to a running VM at once")
 	configCmd.Flags().StringVar(&configQemuBinary, "qemu-binary", "", "Run this VM with its own qemu-system binary instead of the vee-managed one, e.g. a test bundle's bin/qemu-system-aarch64; --qemu-binary= goes back to the managed build; applies on the next start")
 	configCmd.Flags().StringArrayVar(&configQemuEnv, "qemu-env", nil, "Set an environment variable for this VM's QEMU process, e.g. --qemu-env MVK_CONFIG_DEBUG=1; repeat for several, and a KEY already set is replaced; applies on the next start")
 	configCmd.Flags().StringArrayVar(&configQemuEnvUnset, "qemu-env-unset", nil, "Remove an environment variable set with --qemu-env, e.g. --qemu-env-unset MVK_CONFIG_DEBUG; applies on the next start")

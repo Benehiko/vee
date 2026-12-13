@@ -79,24 +79,22 @@ func ValidateVenusHost(host VenusHost, cfg *VMConfig) error {
 // virtio-GPU VM. Turning it off also clears host_mem, which only sizes the
 // Venus blob window. QEMU fixes the GPU device at launch, so the change
 // applies on the next start.
-func (m *Manager) SetVenus(name string, enabled bool) error {
-	cfg, err := m.loadConfig(name)
-	if err != nil {
-		return err
-	}
-	if enabled {
-		if cfg.GPU.Mode != GPUVirtio {
-			return fmt.Errorf("venus applies to GPU mode %q only (this VM is %q)", GPUVirtio, cfg.GPU.Mode)
+func SetVenus(enabled bool) ConfigChange {
+	return func(cfg *VMConfig) error {
+		if enabled {
+			if cfg.GPU.Mode != GPUVirtio {
+				return fmt.Errorf("venus applies to GPU mode %q only (this VM is %q)", GPUVirtio, cfg.GPU.Mode)
+			}
+			probe := *cfg
+			probe.GPU.Venus = true
+			if err := ValidateVenusHost(CurrentVenusHost(installedQemu()), &probe); err != nil {
+				return err
+			}
 		}
-		probe := *cfg
-		probe.GPU.Venus = true
-		if err := ValidateVenusHost(CurrentVenusHost(installedQemu()), &probe); err != nil {
-			return err
+		cfg.GPU.Venus = enabled
+		if !enabled {
+			cfg.GPU.HostMem = ""
 		}
+		return nil
 	}
-	cfg.GPU.Venus = enabled
-	if !enabled {
-		cfg.GPU.HostMem = ""
-	}
-	return m.saveConfig(cfg)
 }

@@ -38,7 +38,7 @@ func TestSetClipboard(t *testing.T) {
 	m := newTestManager(t)
 	saveVenusTestVM(t, m, GPUConfig{Mode: GPUVirtio})
 	for _, share := range []bool{false, true} {
-		if err := m.SetClipboard("desk", share); err != nil {
+		if err := m.UpdateConfig("desk", SetClipboard(share)); err != nil {
 			t.Fatalf("SetClipboard(%v): %v", share, err)
 		}
 		cfg, err := m.loadConfig("desk")
@@ -58,7 +58,7 @@ func TestSetClipboard(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetClipboard("desk", true); err == nil {
+	if err := m.UpdateConfig("desk", SetClipboard(true)); err == nil {
 		t.Error("SetClipboard(true) on a vz VM succeeded, want an error")
 	}
 }

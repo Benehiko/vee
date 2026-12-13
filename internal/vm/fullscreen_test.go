@@ -12,7 +12,7 @@ func TestSetFullScreen(t *testing.T) {
 		t.Fatalf("save config: %v", err)
 	}
 	for _, want := range []bool{true, false} {
-		if err := m.SetFullScreen("desk", want); err != nil {
+		if err := m.UpdateConfig("desk", SetFullScreen(want)); err != nil {
 			t.Fatalf("SetFullScreen(%t): %v", want, err)
 		}
 		got, err := m.loadConfig("desk")
@@ -34,10 +34,10 @@ func TestSetFullScreenRefusesHeadlessAndVZ(t *testing.T) {
 		if err := m.saveConfig(cfg); err != nil {
 			t.Fatalf("save config: %v", err)
 		}
-		if err := m.SetFullScreen(cfg.Name, true); err == nil {
+		if err := m.UpdateConfig(cfg.Name, SetFullScreen(true)); err == nil {
 			t.Errorf("SetFullScreen(%s, true) succeeded, want an error", cfg.Name)
 		}
-		if err := m.SetFullScreen(cfg.Name, false); err != nil {
+		if err := m.UpdateConfig(cfg.Name, SetFullScreen(false)); err != nil {
 			t.Errorf("SetFullScreen(%s, false): %v", cfg.Name, err)
 		}
 	}

@@ -61,7 +61,7 @@ var CLICoverage = map[string]Coverage{
 		Exempt: "long-lived web server; the same data is available via vm_list, vm_status, and vm_stats",
 	},
 	"gpu":        {Exempt: "parent command; see subcommand entries"},
-	"gamepad":    {Exempt: "foreground bridge from a controller in the user's hands on the Mac; there is nothing for an agent to drive"},
+	"gamepad":    {Exempt: "foreground bridge from a controller in the user's hands on the Mac; vm_create takes gamepad to attach it with the VM"},
 	"gpu list":   {Tools: []string{"gpu_list"}},
 	"gpu status": {Tools: []string{"gpu_status"}},
 	"gpu bind":   {Exempt: "requires root and mutates host device drivers"},

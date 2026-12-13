@@ -53,17 +53,15 @@ func ValidateCPUPinning(cpus []int) error {
 // pinned to via taskset after QEMU starts. QEMU cannot repin a running
 // machine's vCPU threads through this path, so the change takes effect the
 // next time the VM starts. An empty cpus slice disables pinning.
-func (m *Manager) SetCPUPinning(name string, cpus []int) error {
-	if !platform.SupportsCPUPinning() {
-		return fmt.Errorf("CPU pinning is not supported on %s (requires taskset + /proc, Linux hosts only)", platform.HostOS())
+func SetCPUPinning(cpus []int) ConfigChange {
+	return func(cfg *VMConfig) error {
+		if !platform.SupportsCPUPinning() {
+			return fmt.Errorf("CPU pinning is not supported on %s (requires taskset + /proc, Linux hosts only)", platform.HostOS())
+		}
+		if err := ValidateCPUPinning(cpus); err != nil {
+			return err
+		}
+		cfg.CPUPinning = cpus
+		return nil
 	}
-	if err := ValidateCPUPinning(cpus); err != nil {
-		return err
-	}
-	cfg, err := m.loadConfig(name)
-	if err != nil {
-		return err
-	}
-	cfg.CPUPinning = cpus
-	return m.saveConfig(cfg)
 }
