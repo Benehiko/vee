@@ -2,6 +2,7 @@
 /vee.exe
 /vee-vz-helper
 /vee-gamepad-helper
+/vee-guest-probe-linux-*
 site/public/
 site/.hugo_build.lock
 .claude/settings.local.json

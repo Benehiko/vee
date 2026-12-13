@@ -418,6 +418,7 @@ docs also live in this repo:
 - [docs/audio.md](docs/audio.md): guest sound cards played through the host (`--audio`)
 - [docs/clipboard.md](docs/clipboard.md): the clipboard shared between the Mac and a Linux desktop VM (`--clipboard`)
 - [docs/gamepad.md](docs/gamepad.md): a game controller on the Mac as an Xbox controller inside a Linux VM (`vee gamepad attach`)
+- [docs/debugging.md](docs/debugging.md): find what limits a game's frame rate, and what a crash left behind (`vee debug`)
 - [docs/media-sources.md](docs/media-sources.md) — attaching NFS/SMB/host-dir/block/USB media to VMs
 - [docs/pacman-mirror.md](docs/pacman-mirror.md) — host-side pacman caching proxy for Arch VMs
 - [docs/networking.md](docs/networking.md): NIC modes, and why user-mode NAT turns guest IPv6 off on hosts without a global IPv6 address

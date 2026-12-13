@@ -64,6 +64,12 @@ jobs:
           BIN=vee
           if [ "${GOOS}" = "windows" ]; then BIN=vee.exe; fi
           go build -mod=vendor -trimpath -ldflags "${LDFLAGS}" -o "${BIN}" .
+          # The program `vee debug trace` copies into Linux guests of either
+          # architecture, whatever the host is.
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH="${arch}" go build -mod=vendor -trimpath -ldflags "-s -w" \
+              -o "vee-guest-probe-linux-${arch}" ./cmd/vee-guest-probe
+          done
 
       # The Virtualization.framework helper (macOS guests, issue #51) needs
       # cgo (Objective-C bindings) and the com.apple.security.virtualization
@@ -102,8 +108,8 @@ jobs:
           BIN=vee
           if [ "${{ matrix.goos }}" = "windows" ]; then BIN=vee.exe; fi
           # darwin/arm64 also ships the signed Virtualization.framework helper.
-          EXTRA=""
-          if [ -f vee-vz-helper ]; then EXTRA="vee-vz-helper"; fi
+          EXTRA="vee-guest-probe-linux-amd64 vee-guest-probe-linux-arm64"
+          if [ -f vee-vz-helper ]; then EXTRA="${EXTRA} vee-vz-helper"; fi
           if [ -f vee-gamepad-helper ]; then EXTRA="${EXTRA} vee-gamepad-helper"; fi
           tar czf "dist/${ASSET}.tar.gz" "${BIN}" ${EXTRA} LICENSE README.md THIRD_PARTY_LICENSES
           ( cd dist && shasum -a 256 "${ASSET}.tar.gz" > "${ASSET}.tar.gz.sha256" )
@@ -189,6 +195,7 @@ jobs:
             echo "sha256sum -c vee-${TAG}-linux-amd64.tar.gz.sha256"
             echo "tar xzf vee-${TAG}-linux-amd64.tar.gz"
             echo 'install -Dm755 vee "$HOME/.vee/bin/vee"'
+            echo 'install -m755 vee-guest-probe-linux-* "$HOME/.vee/bin/"   # vee debug trace'
             echo '```'
             echo
             echo "### macOS (Apple Silicon)"
@@ -210,6 +217,7 @@ jobs:
             echo '  install -m755 vee-gamepad-helper "$HOME/.vee/bin/vee-gamepad-helper"'
             echo '  xattr -d com.apple.quarantine "$HOME/.vee/bin/vee-gamepad-helper" 2>/dev/null || true'
             echo 'fi'
+            echo 'install -m755 vee-guest-probe-linux-* "$HOME/.vee/bin/"   # vee debug trace'
             echo '```'
             echo
             echo "#### macOS guests: \`vee-vz-helper\`"
@@ -263,6 +271,7 @@ jobs:
             echo 'tar xzf vee.tar.gz'
             echo 'New-Item -ItemType Directory -Force "$HOME\.vee\bin" | Out-Null'
             echo 'Move-Item -Force vee.exe "$HOME\.vee\bin\vee.exe"'
+            echo 'Move-Item -Force vee-guest-probe-linux-* "$HOME\.vee\bin\"   # vee debug trace'
             echo '```'
             echo
             echo 'Verify the install: `vee --help`'

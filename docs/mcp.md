@@ -78,6 +78,8 @@ switch, each link guarded by a test.
 | `vm_qmp` | mutating | Raw QMP command passthrough (daemon-routed when applicable) |
 | `vm_display` | read-only | How to connect to the VM's display (VNC/SPICE/Moonlight) with reachability probe |
 | `vm_screenshot` | read-only | Capture the VM's display and return it inline as a PNG image (optionally saved to a host path) |
+| `vm_debug_trace` | read-only | Record the busiest window's frame times with guest and host load, and name the bottleneck |
+| `vm_debug_crashes` | read-only | Crash evidence from the guest, the QEMU log and macOS reports |
 
 ### Host services & assets
 

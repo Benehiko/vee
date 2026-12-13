@@ -29,8 +29,10 @@ ifeq ($(UNAME_S)/$(UNAME_M),Darwin/arm64)
 BUILD_DEPS   := build-vz-helper build-gamepad-helper
 INSTALL_DEPS := install-vz-helper install-gamepad-helper
 endif
+BUILD_DEPS   += guest-probe
+INSTALL_DEPS += install-guest-probe
 
-.PHONY: all build build-windows build-vz-helper vz-helper build-gamepad-helper gamepad-helper install install-vz-helper install-gamepad-helper clean e2e site lint fmt test hooks licenses
+.PHONY: all build guest-probe install-guest-probe build-windows build-vz-helper vz-helper build-gamepad-helper gamepad-helper install install-vz-helper install-gamepad-helper clean e2e site lint fmt test hooks licenses
 
 all: build
 
@@ -75,6 +77,18 @@ install-gamepad-helper: build-gamepad-helper
 	@echo "Installed to $(INSTALL_DIR)/vee-gamepad-helper"
 
 gamepad-helper: install-gamepad-helper
+
+# Cross-compile the program `vee debug trace` runs in a Linux guest. vee copies
+# it in for each trace, so it lives beside vee, one per guest architecture.
+guest-probe:
+	for arch in amd64 arm64; do \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build $(GOFLAGS) -trimpath -ldflags "-s -w" \
+	    -o vee-guest-probe-linux-$$arch ./cmd/vee-guest-probe || exit 1; \
+	done
+
+install-guest-probe: guest-probe
+	install -d $(INSTALL_DIR)
+	install -m 755 vee-guest-probe-linux-amd64 vee-guest-probe-linux-arm64 $(INSTALL_DIR)
 
 # Mirror the CI lint job locally: format check (gofumpt + goimports) then lint.
 lint:
@@ -228,4 +242,4 @@ site:
 		hugo server --bind 0.0.0.0 --baseURL http://localhost:1313/vee/
 
 clean:
-	rm -f $(BINARY) $(BINARY).exe vee-vz-helper vee-gamepad-helper
+	rm -f $(BINARY) $(BINARY).exe vee-vz-helper vee-gamepad-helper vee-guest-probe-linux-*

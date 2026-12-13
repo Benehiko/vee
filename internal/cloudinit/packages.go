@@ -76,6 +76,11 @@ var packageMap = map[Distro]map[PackageCategory][]string{
 			"mesa-vulkan-drivers",
 			"vulkan-tools",
 			"spice-vdagent",
+			// For "vee debug" and closer looks with perf and gdb.
+			"linux-tools-generic",
+			"gdb",
+			"strace",
+			"systemd-coredump",
 		},
 	},
 	Fedora: {
@@ -119,6 +124,9 @@ var packageMap = map[Distro]map[PackageCategory][]string{
 			"vulkan-tools",
 			"glx-utils",
 			"spice-vdagent",
+			"perf",
+			"gdb",
+			"strace",
 		},
 	},
 	Arch: {

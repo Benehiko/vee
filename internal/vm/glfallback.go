@@ -59,21 +59,6 @@ func glCrashInQEMULog(logPath string) bool {
 	return strings.Contains(latestBootSection(logPath), glCrashMarker)
 }
 
-// latestBootSection returns the part of qemu.log written by the most recent
-// boot, or "" when the log cannot be read. Sections are delimited by the
-// "=== boot on ===" banner StartDetached writes.
-func latestBootSection(logPath string) string {
-	data, err := os.ReadFile(logPath) //nolint:gosec // logPath is the VM's own qemu.log under vee's storage dir.
-	if err != nil {
-		return ""
-	}
-	s := string(data)
-	if i := strings.LastIndex(s, "=== boot on "); i >= 0 {
-		s = s[i:]
-	}
-	return s
-}
-
 // virglInitFailMarker is the error QEMU prints when virglrenderer fails to
 // initialize on the guest's first GPU command, e.g.
 // "virgl could not be initialized: -1". QEMU keeps running but drops every
