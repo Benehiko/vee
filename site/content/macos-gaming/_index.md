@@ -19,14 +19,16 @@ game (x86-64, DirectX 12)
 |------|-------------|
 | [DirectX 12 games]({{< relref "directx12" >}}) | Set up the VM, FEX, Steam and Proton, and launch a game |
 | [Game controllers]({{< relref "controllers" >}}) | Use an Xbox (or other) controller connected to the Mac |
+| [Tested games]({{< relref "games" >}}) | Frame rates, settings and known problems for each game |
 
 ## What to expect
 
-This path is experimental. Elden Ring, a DirectX 12 game, reaches its world
-and holds about 25 frames per second at the lowest graphics settings on an
-M4 Max. The limit is the CPU: FEX translates every x86 instruction, and the
-game keeps four guest cores busy. Expect lighter games to run better and the
-heaviest to stay unplayable.
+This path is experimental. On an M4 Max, Star Wars: The Force Unleashed 2
+(DirectX 9) holds its own cap of 30 frames per second, and Elden Ring
+(DirectX 12) runs at 34 to 43 with vee's patched Mesa. The limit is the CPU:
+FEX translates every x86 instruction. Expect lighter games to run better and
+the heaviest to stay unplayable. [Tested games]({{< relref "games" >}}) has the
+details.
 
 Known gaps:
 

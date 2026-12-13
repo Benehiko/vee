@@ -239,8 +239,10 @@ driver and 1% in vkd3d-proton. FEX translates the game's x86 code, so this
 is emulation cost, and no Venus change removes it. Three changes were
 measured and dropped: FEX's `HALFBARRIERTSOENABLED=0` and
 `DYNAMICL1CACHE=1` stayed within the noise, and the guest kernel option
-`nohlt` lowered the frame rate while QEMU used twice the host CPU. ntsync
-makes Elden Ring crash under FEX, so leave the module unloaded.
+`nohlt` lowered the frame rate while QEMU used twice the host CPU. Elden
+Ring also crashed at start with ntsync loaded. A missing
+`VKD3D_FEATURE_LEVEL` causes the same crash and may be the real reason, but
+ntsync has not been tested again, so leave the module unloaded.
 
 **Onimusha: Way of the Sword** loads its save and plays at 14 to 17 frames
 per second, with the GPU about 55% busy and no guest thread above 27% of a
