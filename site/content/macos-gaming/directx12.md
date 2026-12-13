@@ -297,6 +297,7 @@ MoltenVK's output; start there.
   `rpm -q fex-emu` reports `0.vee2` or later.
 - **"Unsupported graphics card" naming
   `AtomicInt64OnDescriptorHeapResourceSupported`.** The game needs 64-bit
-  atomic operations in shaders, which Metal, and so MoltenVK, does not
-  provide. No setting works around it. Recent Capcom RE Engine games, such as
-  Onimusha: Way of the Sword, stop here.
+  atomic operations in shaders, which MoltenVK does not report in
+  `qemu-11.1.4-vee5` and earlier. Later bundles report them on an M2 or
+  newer. Recent Capcom RE Engine games, such as
+  [Onimusha: Way of the Sword]({{< relref "games" >}}), stop here without them.

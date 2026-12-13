@@ -1,0 +1,77 @@
+---
+title: Tested games
+weight: 30
+---
+
+These games ran on an M4 Max with a Fedora 45 guest, under Proton and FEX-Emu.
+Set up the VM with the [DirectX 12 guide]({{< relref "directx12" >}}) first; the
+same VM runs older DirectX games too.
+
+| Game | DirectX | Frame rate | State |
+|------|---------|------------|-------|
+| [Star Wars: The Force Unleashed 2](#star-wars-the-force-unleashed-2) | 9 | 30, the game's own cap | Playable on stock Proton |
+| [Elden Ring](#elden-ring) | 12 | 34 to 43 | Playable with vee's Mesa patch |
+| [Onimusha: Way of the Sword](#onimusha-way-of-the-sword) | 12 | 14 to 17 | Experimental; can hang the Mac's GPU |
+
+{{< hint type=important >}}
+The Force Unleashed 2 on stock Proton and Onimusha need fixes that are newer
+than the `qemu-11.1.4-vee5` bundle. They arrive with the next bundle. To use
+them now, build the bundle from `main` with `scripts/build-qemu-macos.sh`.
+{{< /hint >}}
+
+## Star Wars: The Force Unleashed 2
+
+Steam app 32500, a 32-bit DirectX 9 game. It ran on unmodified **Proton
+Experimental** (DXVK 3.2.1) at 2560x1440, at a steady 30 frames per second with
+the Mac's GPU about 40% busy. The patched Proton from step 5 of the DirectX 12
+guide is not needed.
+
+Set the launch options so that DXVK picks the Mac's GPU:
+
+```
+DXVK_FILTER_DEVICE_NAME=Venus %command%
+```
+
+The test started the game with [Veneer](https://github.com/Benehiko/veneer),
+not with Steam's **Play** button.
+
+**Older bundles.** With `qemu-11.1.4-vee5` or earlier, stock Proton finds no
+usable GPU, because DXVK 3.2 requires a Vulkan extension that MoltenVK did not
+report. The patched Proton starts the game, but draws it greyscale and washed
+out.
+
+**The first load can fail.** Metal compiles the game's shaders on first use. If
+that takes longer than five seconds, DXVK gives up: the screen goes black, and
+the Proton log says `Timeout occured, GPU likely hung`. Start the game again.
+The finished shaders are cached, and the second load succeeded in testing.
+
+**Leave the 30 fps cap alone.** The game advances its world by a fixed step per
+frame. With the cap raised to 60, the VM reached about 38 frames per second in
+combat and the game played in slow motion. The game's `-variableTimesteps`
+option corrects its clock, but the game then felt sped up, because parts of it
+assume 30 frames per second.
+
+**If the character keeps walking on its own,** see
+[controller troubleshooting]({{< relref "controllers#troubleshooting" >}}).
+
+## Elden Ring
+
+Follow the [DirectX 12 guide]({{< relref "directx12" >}}). Stock Mesa holds the
+game to 15 to 21 frames per second;
+[vee's patched Mesa](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#guest-mesa-with-vees-venus-patch)
+raises that to 34 to 43. The game freezes for up to 0.7 seconds at a time while
+Metal compiles shaders, and runs smoothly once they are cached.
+
+## Onimusha: Way of the Sword
+
+The game loads its save and plays at 14 to 17 frames per second, but a load can
+still fail or hang the Mac's GPU until you restart the Mac. Save your work on
+the Mac first. Turn MoltenVK's fast math off before you start it:
+
+```sh
+vee config gamer --qemu-env MVK_CONFIG_FAST_MATH_ENABLED=0
+vee stop gamer && vee start gamer
+```
+
+[Where a game's frame time goes](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#where-a-games-frame-time-goes)
+covers what limits it.

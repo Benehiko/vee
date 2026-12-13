@@ -65,6 +65,15 @@ the controller with macOS instead:
 - A Linux guest with `python3` and passwordless `sudo` for the SSH user. The
   desktop template has both.
 
+## Troubleshooting
+
+- **The character keeps walking, or a button stays held.** If it goes on after
+  you let go of the controller, the thread that reads controllers inside the
+  game has died, and the game keeps the last input it saw. Attaching the
+  controller again does not help: restart the game. The Proton log
+  (`PROTON_LOG=1`) then shows `hid_update_thread_proc wait failed`. This
+  happened once, in Star Wars: The Force Unleashed 2, and the cause is unknown.
+
 ## Limitations
 
 - **No rumble.** The virtual controller accepts force-feedback requests, but
