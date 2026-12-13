@@ -14,9 +14,9 @@ same VM runs older DirectX games too.
 | [Onimusha: Way of the Sword](#onimusha-way-of-the-sword) | 12 | 14 to 17 | Experimental; can hang the Mac's GPU |
 
 {{< hint type=important >}}
-The Force Unleashed 2 on stock Proton and Onimusha need fixes that are newer
-than the `qemu-11.1.4-vee5` bundle. They arrive with the next bundle. To use
-them now, build the bundle from `main` with `scripts/build-qemu-macos.sh`.
+The Force Unleashed 2 on stock Proton and Onimusha need vee 0.12.0 or later,
+which downloads the `qemu-11.1.4-vee6` bundle. Stop and start the VM after you
+update vee.
 {{< /hint >}}
 
 ## Star Wars: The Force Unleashed 2
