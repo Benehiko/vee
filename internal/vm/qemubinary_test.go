@@ -26,7 +26,7 @@ func TestSetQemuBinary(t *testing.T) {
 	}
 	t.Chdir(dir)
 
-	if err := m.SetQemuBinary("desk", "qemu-system-aarch64"); err != nil {
+	if err := m.UpdateConfig("desk", SetQemuBinary("qemu-system-aarch64")); err != nil {
 		t.Fatalf("SetQemuBinary: %v", err)
 	}
 	got, err := m.loadConfig("desk")
@@ -37,7 +37,7 @@ func TestSetQemuBinary(t *testing.T) {
 		t.Errorf("QemuBinary = %q, want the absolute path %q", got.QemuBinary, bin)
 	}
 
-	if err := m.SetQemuBinary("desk", ""); err != nil {
+	if err := m.UpdateConfig("desk", SetQemuBinary("")); err != nil {
 		t.Fatalf("SetQemuBinary(\"\"): %v", err)
 	}
 	if got, _ := m.loadConfig("desk"); got.QemuBinary != "" {
@@ -66,7 +66,7 @@ func TestSetQemuBinaryRejects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newTestManager(t)
 			saveQemuBinaryTestVM(t, m, tt.backend)
-			err := m.SetQemuBinary("desk", tt.path)
+			err := m.UpdateConfig("desk", SetQemuBinary(tt.path))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("SetQemuBinary(%q) = %v, want an error containing %q", tt.path, err, tt.want)
 			}

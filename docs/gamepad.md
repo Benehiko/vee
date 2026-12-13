@@ -1,17 +1,48 @@
 # Game controllers (`vee gamepad`)
 
-`vee gamepad attach <vm>` makes a game controller connected to your Mac appear
-inside a running Linux VM as a wired Xbox Series controller. Steam, SDL and
-Proton recognise it as one, so games show Xbox button prompts and Steam picks
-its Xbox controller template.
+vee makes a game controller connected to your Mac appear inside a running Linux
+VM as a wired Xbox Series controller. Steam, SDL and Proton recognise it as one,
+so games show Xbox button prompts and Steam picks its Xbox controller template.
+
+## Attach it automatically
+
+Turn on the VM's `gamepad` option once, and vee attaches the controller
+whenever the VM runs:
+
+```sh
+vee config mydesk --gamepad          # on; a running VM gets it at once
+vee config mydesk --gamepad=false    # off
+```
+
+`vee create --gamepad` sets it on a new VM. From then on:
+
+- **The VM starts** with the controller already connected to the Mac: the
+  virtual controller appears once the guest accepts SSH.
+- **You connect a controller** while the VM runs: the virtual controller
+  appears within a few seconds.
+- **The controller disconnects or goes to sleep:** the virtual controller
+  stays in the guest with nothing pressed, and works again when the real one
+  returns. Many games do not find a controller that was removed and added
+  again.
+- **The guest reboots:** vee attaches the controller again.
+
+vee runs one background process per VM for this. It ends when the VM stops or
+you turn the option off. The vee daemon, if installed, starts the process
+again should it die. It logs to `~/.vee/vms/<name>/gamepad.log`; look there
+when the controller does not appear.
+
+## Attach it by hand
+
+`vee gamepad attach` bridges the controller for as long as you leave it open:
 
 ```sh
 vee gamepad attach mydesk
 # bridging the controller into mydesk; press Ctrl-C to stop
 ```
 
-The bridge runs in the foreground. Press Ctrl-C to stop it; the virtual
-controller disappears from the guest.
+Press Ctrl-C to stop it; the virtual controller disappears from the guest. A VM
+takes one bridge at a time, so the command refuses a VM whose `gamepad` option
+already runs one.
 
 ## How it works
 

@@ -567,6 +567,7 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 		if err := m.saveState(name, fgState); err != nil {
 			return fmt.Errorf("save state: %w", err)
 		}
+		m.startGamepadBridgeOrWarn(name)
 		// Block until QEMU exits or context is cancelled.
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -621,6 +622,7 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 	if err := m.saveState(name, newState); err != nil {
 		return err
 	}
+	m.startGamepadBridgeOrWarn(name)
 
 	// Watch for guest-initiated shutdowns so the daemon can tell "user shut
 	// down inside the VM" apart from a crash. Best-effort. The watcher

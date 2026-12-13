@@ -76,7 +76,7 @@ func TestSetVenusOffClearsHostMem(t *testing.T) {
 	m := newTestManager(t)
 	saveVenusTestVM(t, m, GPUConfig{Mode: GPUVirtio, Venus: true, HostMem: "4G"})
 
-	if err := m.SetVenus("desk", false); err != nil {
+	if err := m.UpdateConfig("desk", SetVenus(false)); err != nil {
 		t.Fatalf("SetVenus(false): %v", err)
 	}
 	got, err := m.loadConfig("desk")
@@ -92,7 +92,7 @@ func TestSetVenusOnRequiresVirtio(t *testing.T) {
 	m := newTestManager(t)
 	saveVenusTestVM(t, m, GPUConfig{Mode: GPUNone})
 
-	err := m.SetVenus("desk", true)
+	err := m.UpdateConfig("desk", SetVenus(true))
 	if err == nil || !strings.Contains(err.Error(), string(GPUVirtio)) {
 		t.Fatalf("SetVenus(true) on a GPU-less VM = %v, want an error naming %q", err, GPUVirtio)
 	}
@@ -108,7 +108,7 @@ func TestSetVenusOnFollowsBundle(t *testing.T) {
 		macOSMajor = func() int { return 26 }
 		t.Cleanup(func() { installedQemu, macOSMajor = prevQemu, prevMacOS })
 
-		err := m.SetVenus("desk", true)
+		err := m.UpdateConfig("desk", SetVenus(true))
 		if runtime.GOOS == "darwin" && !withServer {
 			if !errors.Is(err, ErrVenusUnsupportedHost) {
 				t.Fatalf("SetVenus(true) on macOS without a render server = %v, want ErrVenusUnsupportedHost", err)
@@ -130,7 +130,7 @@ func TestSetVenusOnFollowsBundle(t *testing.T) {
 
 func TestSetVenusUnknownVM(t *testing.T) {
 	m := newTestManager(t)
-	if err := m.SetVenus("ghost", false); err == nil {
+	if err := m.UpdateConfig("ghost", SetVenus(false)); err == nil {
 		t.Error("unknown VM: want a not-found error")
 	}
 }

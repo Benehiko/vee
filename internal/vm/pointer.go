@@ -19,17 +19,15 @@ func ValidatePointer(p string) error {
 // SetPointer records the pointing device for a virtio-GPU VM. QEMU cannot swap
 // an input device on a running machine, so the change applies on the next
 // start.
-func (m *Manager) SetPointer(name, pointer string) error {
-	if err := ValidatePointer(pointer); err != nil {
-		return err
+func SetPointer(pointer string) ConfigChange {
+	return func(cfg *VMConfig) error {
+		if err := ValidatePointer(pointer); err != nil {
+			return err
+		}
+		if cfg.GPU.Mode != GPUVirtio {
+			return fmt.Errorf("pointer applies to GPU mode %q only (this VM is %q)", GPUVirtio, cfg.GPU.Mode)
+		}
+		cfg.GPU.Pointer = pointer
+		return nil
 	}
-	cfg, err := m.loadConfig(name)
-	if err != nil {
-		return err
-	}
-	if cfg.GPU.Mode != GPUVirtio {
-		return fmt.Errorf("pointer applies to GPU mode %q only (this VM is %q)", GPUVirtio, cfg.GPU.Mode)
-	}
-	cfg.GPU.Pointer = pointer
-	return m.saveConfig(cfg)
 }

@@ -25,5 +25,8 @@ The bridge runs in the foreground; press Ctrl-C to stop it, which removes the
 virtual controller from the guest. The guest needs `python3` and passwordless
 `sudo`; the desktop template has both. macOS hosts only.
 
+To have vee attach the controller whenever the VM runs, use
+`vee config <vm> --gamepad` instead.
+
 See [Game controllers]({{< relref "controllers" >}}) for setup and
 limitations.

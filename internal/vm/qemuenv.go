@@ -58,23 +58,18 @@ func MergeQemuEnv(env, set, unset []string) ([]string, error) {
 	return out, nil
 }
 
-// SetQemuEnv applies set and unset (see MergeQemuEnv) to the named VM's
-// qemu_env and saves it. The change takes effect on the VM's next start.
-func (m *Manager) SetQemuEnv(name string, set, unset []string) ([]string, error) {
-	cfg, err := m.loadConfig(name)
-	if err != nil {
-		return nil, err
+// SetQemuEnv applies set and unset (see MergeQemuEnv) to the VM's qemu_env.
+// The change takes effect on the VM's next start.
+func SetQemuEnv(set, unset []string) ConfigChange {
+	return func(cfg *VMConfig) error {
+		env, err := MergeQemuEnv(cfg.QemuEnv, set, unset)
+		if err != nil {
+			return err
+		}
+		if len(env) > 0 && cfg.BackendName() != backend.QEMU {
+			return fmt.Errorf("qemu_env needs the %s backend (this VM uses %s)", backend.QEMU, cfg.BackendName())
+		}
+		cfg.QemuEnv = env
+		return nil
 	}
-	env, err := MergeQemuEnv(cfg.QemuEnv, set, unset)
-	if err != nil {
-		return nil, err
-	}
-	if len(env) > 0 && cfg.BackendName() != backend.QEMU {
-		return nil, fmt.Errorf("qemu_env needs the %s backend (this VM uses %s)", backend.QEMU, cfg.BackendName())
-	}
-	cfg.QemuEnv = env
-	if err := m.saveConfig(cfg); err != nil {
-		return nil, err
-	}
-	return env, nil
 }

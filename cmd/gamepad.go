@@ -11,6 +11,7 @@ import (
 
 	"github.com/Benehiko/vee/internal/gamepad"
 	"github.com/Benehiko/vee/internal/platform"
+	"github.com/Benehiko/vee/internal/vm"
 )
 
 var gamepadCmd = &cobra.Command{
@@ -22,7 +23,11 @@ var gamepadAttachCmd = &cobra.Command{
 	Use:               "attach <vm>",
 	Short:             "Make a controller on this Mac appear in a running Linux VM",
 	ValidArgsFunction: completeVMNames,
-	Long: `Reads the first game controller macOS knows about (Xbox, PlayStation and
+	Long: `To have the controller attached whenever the VM runs, turn on the gamepad
+option instead: vee config <vm> --gamepad. This command attaches it by hand,
+for as long as you leave it running.
+
+It reads the first game controller macOS knows about (Xbox, PlayStation and
 others, over USB or Bluetooth) and replays it inside the VM as a wired Xbox
 Series controller, which Steam, SDL and Proton recognise as one. macOS keeps
 its own driver for the controller, so nothing needs root on the Mac.
@@ -43,28 +48,28 @@ Example:
 		if err != nil {
 			return err
 		}
-		t, err := resolveSSHTarget(cmd.Context(), args[0], "", "")
+		// runGamepadBridge stops the agent itself, after the helper.
+		agent, err := gamepadAgentCmd(context.WithoutCancel(cmd.Context()), args[0])
 		if err != nil {
 			return err
 		}
-		if t.windowsGuest {
-			return fmt.Errorf("VM %q is a Windows guest; vee gamepad drives a Linux guest's uinput", args[0])
+		release, err := gamepad.TryLock(vm.NewManager(prov).GamepadLockPath(args[0]))
+		if errors.Is(err, gamepad.ErrLocked) {
+			return fmt.Errorf("%w; if the VM has the gamepad option on, turn it off with: vee config %s --gamepad=false", err, args[0])
 		}
-		sshBin, err := exec.LookPath("ssh")
 		if err != nil {
-			return fmt.Errorf("ssh not found in PATH: %w", err)
+			return err
 		}
-		sshArgs := buildSSHArgs(t.user, t.host, t.port, t.identity, t.knownHosts, gamepad.AgentCommand(),
-			[]string{"-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15"}, false)
+		defer release()
 		fmt.Fprintf(os.Stderr, "bridging the controller into %s; press Ctrl-C to stop\n", args[0])
-		//nolint:gosec // helper and ssh are binaries vee resolved itself; runGamepadBridge stops both when ctx ends
-		return runGamepadBridge(cmd.Context(), exec.Command(helper), exec.Command(sshBin, sshArgs...), sshEnv(os.Environ(), t.vz))
+		//nolint:gosec // a binary vee resolved itself; runGamepadBridge stops it when ctx ends
+		return runGamepadBridge(cmd.Context(), exec.Command(helper), agent)
 	},
 }
 
 // runGamepadBridge wires the helper's stdout to the agent's stdin and back,
 // runs both until either exits or ctx ends, then stops the other.
-func runGamepadBridge(ctx context.Context, helper, agent *exec.Cmd, agentEnv []string) error {
+func runGamepadBridge(ctx context.Context, helper, agent *exec.Cmd) error {
 	toAgentR, toAgentW, err := os.Pipe()
 	if err != nil {
 		return err
@@ -75,7 +80,6 @@ func runGamepadBridge(ctx context.Context, helper, agent *exec.Cmd, agentEnv []s
 	}
 	helper.Stdout, helper.Stdin, helper.Stderr = toAgentW, toHelperR, os.Stderr
 	agent.Stdin, agent.Stdout, agent.Stderr = toAgentR, toHelperW, os.Stderr
-	agent.Env = agentEnv
 
 	if err := agent.Start(); err != nil {
 		return fmt.Errorf("start the guest agent: %w", err)
@@ -118,6 +122,6 @@ func runGamepadBridge(ctx context.Context, helper, agent *exec.Cmd, agentEnv []s
 }
 
 func init() {
-	gamepadCmd.AddCommand(gamepadAttachCmd)
+	gamepadCmd.AddCommand(gamepadAttachCmd, gamepadServeCmd)
 	rootCmd.AddCommand(gamepadCmd)
 }

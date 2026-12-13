@@ -22,9 +22,12 @@ func TestSetSSHPortPersistsWhenStopped(t *testing.T) {
 		t.Fatalf("save config: %v", err)
 	}
 
-	applied, err := m.SetSSHPort(t.Context(), "win", 2299)
-	if err != nil {
+	if err := m.UpdateConfig("win", SetSSHPort(2299)); err != nil {
 		t.Fatalf("SetSSHPort: %v", err)
+	}
+	applied, err := m.ApplySSHPort(t.Context(), "win")
+	if err != nil {
+		t.Fatalf("ApplySSHPort: %v", err)
 	}
 	if applied {
 		t.Error("applied=true for a stopped VM; nothing was running to apply to")
@@ -44,15 +47,18 @@ func TestSetSSHPortRejectsVZ(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if _, err := m.SetSSHPort(t.Context(), "linux-vz", 2222); err == nil || !strings.Contains(err.Error(), "vz backend") {
+	if err := m.UpdateConfig("linux-vz", SetSSHPort(2222)); err == nil || !strings.Contains(err.Error(), "vz backend") {
 		t.Errorf("vz backend: got err %v, want vz refusal", err)
 	}
 }
 
 func TestSetSSHPortValidatesPort(t *testing.T) {
 	m := newTestManager(t)
+	if err := m.saveConfig(&VMConfig{Name: "any", CreatedAt: time.Now()}); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
 	for _, port := range []int{0, -1, 70000} {
-		if _, err := m.SetSSHPort(t.Context(), "any", port); err == nil {
+		if err := m.UpdateConfig("any", SetSSHPort(port)); err == nil {
 			t.Errorf("port %d: want validation error", port)
 		}
 	}
@@ -60,7 +66,7 @@ func TestSetSSHPortValidatesPort(t *testing.T) {
 
 func TestSetSSHPortUnknownVM(t *testing.T) {
 	m := newTestManager(t)
-	if _, err := m.SetSSHPort(t.Context(), "ghost", 2222); err == nil {
+	if err := m.UpdateConfig("ghost", SetSSHPort(2222)); err == nil {
 		t.Error("unknown VM: want a not-found error")
 	}
 }

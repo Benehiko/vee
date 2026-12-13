@@ -12,7 +12,12 @@ vee config [name]
 - With a name, the editor opens immediately for that VM.
 - Without a name, the VM list opens so you can navigate to the VM you want to edit.
 
-Changes take effect the next time the VM starts. You can also edit `~/.vee/vms/<name>/vm.yaml` by hand — see [vm.yaml]({{< relref "/advanced/vm-yaml" >}}).
+With any option, vee makes the change directly and opens no form. Give as many
+options as you like in one call: vee saves all of them, or none when one does
+not fit the VM.
+
+Changes take effect the next time the VM starts, except two that also reach a
+running VM: `--gamepad`, and `--ssh-port` on user-mode NAT. You can also edit `~/.vee/vms/<name>/vm.yaml` by hand — see [vm.yaml]({{< relref "/advanced/vm-yaml" >}}).
 
 ## Examples
 
@@ -28,4 +33,12 @@ vee config myvm --full-screen
 
 # Stop sharing the Mac's clipboard with the VM (--clipboard shares it again)
 vee config myvm --clipboard=false
+
+# Attach the Mac's game controller whenever the VM runs (--gamepad=false stops)
+vee config myvm --gamepad
+
+# Change several settings at once
+vee config myvm --memory 16G --cpus 8 --audio --gamepad
 ```
+
+`vee config --help` lists every option.

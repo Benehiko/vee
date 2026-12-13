@@ -13,21 +13,19 @@ import (
 
 // SetClipboard shares the host clipboard with the guest, or stops sharing it.
 // QEMU fixes its devices at launch, so the change applies on the next start.
-func (m *Manager) SetClipboard(name string, share bool) error {
-	cfg, err := m.loadConfig(name)
-	if err != nil {
-		return err
-	}
-	if share {
-		if cfg.BackendName() != backend.QEMU {
-			return fmt.Errorf("clipboard sharing needs the %s backend (this VM uses %s)", backend.QEMU, cfg.BackendName())
+func SetClipboard(share bool) ConfigChange {
+	return func(cfg *VMConfig) error {
+		if share {
+			if cfg.BackendName() != backend.QEMU {
+				return fmt.Errorf("clipboard sharing needs the %s backend (this VM uses %s)", backend.QEMU, cfg.BackendName())
+			}
+			if cfg.Headless {
+				return fmt.Errorf("VM %q is headless and opens no window to share a clipboard through", cfg.Name)
+			}
 		}
-		if cfg.Headless {
-			return fmt.Errorf("VM %q is headless and opens no window to share a clipboard through", name)
-		}
+		cfg.NoClipboard = !share
+		return nil
 	}
-	cfg.NoClipboard = !share
-	return m.saveConfig(cfg)
 }
 
 // sharesClipboard reports whether the VM's window should carry the host

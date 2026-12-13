@@ -11,7 +11,7 @@ func TestSetMemoryPersists(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetMemory("gaming", "10G"); err != nil {
+	if err := m.UpdateConfig("gaming", SetMemory("10G")); err != nil {
 		t.Fatalf("SetMemory: %v", err)
 	}
 	got, err := m.loadConfig("gaming")
@@ -29,14 +29,14 @@ func TestSetMemoryRejectsEmpty(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetMemory("gaming", ""); err == nil {
+	if err := m.UpdateConfig("gaming", SetMemory("")); err == nil {
 		t.Error("empty memory: want validation error")
 	}
 }
 
 func TestSetMemoryUnknownVM(t *testing.T) {
 	m := newTestManager(t)
-	if err := m.SetMemory("ghost", "10G"); err == nil {
+	if err := m.UpdateConfig("ghost", SetMemory("10G")); err == nil {
 		t.Error("unknown VM: want a not-found error")
 	}
 }
@@ -47,7 +47,7 @@ func TestSetCPUsPersists(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetCPUs("gaming", 4); err != nil {
+	if err := m.UpdateConfig("gaming", SetCPUs(4)); err != nil {
 		t.Fatalf("SetCPUs: %v", err)
 	}
 	got, err := m.loadConfig("gaming")
@@ -66,7 +66,7 @@ func TestSetCPUsRejectsNonPositive(t *testing.T) {
 		t.Fatalf("save config: %v", err)
 	}
 	for _, n := range []int{0, -1} {
-		if err := m.SetCPUs("gaming", n); err == nil {
+		if err := m.UpdateConfig("gaming", SetCPUs(n)); err == nil {
 			t.Errorf("SetCPUs(%d): want validation error", n)
 		}
 	}
@@ -74,7 +74,7 @@ func TestSetCPUsRejectsNonPositive(t *testing.T) {
 
 func TestSetCPUsUnknownVM(t *testing.T) {
 	m := newTestManager(t)
-	if err := m.SetCPUs("ghost", 4); err == nil {
+	if err := m.UpdateConfig("ghost", SetCPUs(4)); err == nil {
 		t.Error("unknown VM: want a not-found error")
 	}
 }
@@ -85,7 +85,7 @@ func TestSetNICModePersists(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetNICMode("gaming", "bridge", ""); err != nil {
+	if err := m.UpdateConfig("gaming", SetNICMode("bridge", "")); err != nil {
 		t.Fatalf("SetNICMode: %v", err)
 	}
 	got, err := m.loadConfig("gaming")
@@ -106,7 +106,7 @@ func TestSetNICModeCustomBridge(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetNICMode("gaming", "bridge", "br1"); err != nil {
+	if err := m.UpdateConfig("gaming", SetNICMode("bridge", "br1")); err != nil {
 		t.Fatalf("SetNICMode: %v", err)
 	}
 	got, err := m.loadConfig("gaming")
@@ -124,14 +124,14 @@ func TestSetNICModeRejectsInvalid(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetNICMode("gaming", "carrier-pigeon", ""); err == nil {
+	if err := m.UpdateConfig("gaming", SetNICMode("carrier-pigeon", "")); err == nil {
 		t.Error("invalid nic mode: want validation error")
 	}
 }
 
 func TestSetNICModeUnknownVM(t *testing.T) {
 	m := newTestManager(t)
-	if err := m.SetNICMode("ghost", "bridge", ""); err == nil {
+	if err := m.UpdateConfig("ghost", SetNICMode("bridge", "")); err == nil {
 		t.Error("unknown VM: want a not-found error")
 	}
 }

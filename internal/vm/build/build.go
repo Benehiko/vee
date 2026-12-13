@@ -105,6 +105,8 @@ type Opts struct {
 	Audio bool
 	// NoClipboard keeps the host clipboard out of the guest.
 	NoClipboard bool
+	// Gamepad bridges the controller connected to the Mac into the guest.
+	Gamepad bool
 	// HeliosSetup is the host path to HeliosSetup.exe for GPU mode helios
 	// (windows template only).
 	HeliosSetup string
@@ -663,6 +665,12 @@ func applyOverrides(ctx context.Context, cfg *vm.VMConfig, opts Opts, prov provi
 	}
 	if opts.NoClipboard {
 		cfg.NoClipboard = true
+	}
+	if opts.Gamepad {
+		if err := vm.ValidateGamepad(cfg, platform.HostOS()); err != nil {
+			return fmt.Errorf("--gamepad: %w", err)
+		}
+		cfg.Gamepad = true
 	}
 	if opts.HostMem != "" {
 		cfg.GPU.HostMem = opts.HostMem

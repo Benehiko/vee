@@ -349,6 +349,9 @@ type VMConfig struct {
 	// NoClipboard keeps the host clipboard out of the guest. vee shares it by
 	// default with windowed QEMU guests on macOS.
 	NoClipboard bool `yaml:"no_clipboard,omitempty" json:"no_clipboard,omitempty"`
+	// Gamepad bridges the game controller connected to the Mac into the guest
+	// for as long as the VM runs. macOS hosts and Linux guests only.
+	Gamepad bool `yaml:"gamepad,omitempty" json:"gamepad,omitempty"`
 	// InstallDevices are -device values attached only while the install is
 	// pending, then stripped from the config on the first start after it
 	// completes — like InstallISO disks. E.g. a bootstrap VGA adapter that

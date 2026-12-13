@@ -61,7 +61,7 @@ func TestSetCPUPinningPersistsWhenStopped(t *testing.T) {
 	}
 
 	want := []int{0, 1}
-	if err := m.SetCPUPinning("gaming", want); err != nil {
+	if err := m.UpdateConfig("gaming", SetCPUPinning(want)); err != nil {
 		t.Fatalf("SetCPUPinning: %v", err)
 	}
 	got, err := m.loadConfig("gaming")
@@ -82,7 +82,7 @@ func TestSetCPUPinningRejectsOutOfRange(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetCPUPinning("gaming", []int{runtime.NumCPU() + 10}); err == nil {
+	if err := m.UpdateConfig("gaming", SetCPUPinning([]int{runtime.NumCPU() + 10})); err == nil {
 		t.Error("out-of-range CPU index: want validation error")
 	}
 }
@@ -92,7 +92,7 @@ func TestSetCPUPinningUnknownVM(t *testing.T) {
 		t.Skip("CPU pinning not supported on this platform")
 	}
 	m := newTestManager(t)
-	if err := m.SetCPUPinning("ghost", []int{0, 1}); err == nil {
+	if err := m.UpdateConfig("ghost", SetCPUPinning([]int{0, 1})); err == nil {
 		t.Error("unknown VM: want a not-found error")
 	}
 }
@@ -106,7 +106,7 @@ func TestSetCPUPinningUnsupportedPlatform(t *testing.T) {
 	if err := m.saveConfig(cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	if err := m.SetCPUPinning("gaming", []int{0, 1}); err == nil {
+	if err := m.UpdateConfig("gaming", SetCPUPinning([]int{0, 1})); err == nil {
 		t.Error("unsupported platform: want error")
 	}
 }
