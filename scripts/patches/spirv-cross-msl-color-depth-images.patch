@@ -1,0 +1,244 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): keep color textures that
+a shader samples both with and without depth comparison.
+
+An MSL texture has one type, so SPIRV-Cross declares any image a comparison
+uses as depth2d. Sampling a color texture through depth2d returns its red
+channel in all four components. DXVK's Direct3D 9 shaders (3.0 and later)
+pick between a plain sample and a comparison at run time, on the same image,
+so every Direct3D 9 game rendered in greyscale, with alpha equal to red.
+
+Declare such images as texture2d and reinterpret them as depth2d in the
+comparison calls. Images that are only compared keep their depth type.
+
+--- a/spirv_cross.cpp
++++ b/spirv_cross.cpp
+@@ -4737,6 +4737,12 @@
+ 	handler.dependency_hierarchy.clear();
+ 	traverse_all_reachable_opcodes(get<SPIRFunction>(ir.default_entry_point), handler);
+ 
++	mixed_comparison_ids.clear();
++	if (track_mixed_comparison_images)
++		for (auto &id : handler.comparison_ids)
++			if (handler.non_comparison_ids.count(id))
++				mixed_comparison_ids.insert(id);
++
+ 	comparison_ids = std::move(handler.comparison_ids);
+ 	need_subpass_input = handler.need_subpass_input;
+ 	need_subpass_input_ms = handler.need_subpass_input_ms;
+@@ -4882,6 +4888,8 @@
+ 	// Propagate up any comparison state if we're loading from one such variable.
+ 	if (comparison_ids.count(src))
+ 		comparison_ids.insert(dst);
++	if (non_comparison_ids.count(src))
++		non_comparison_ids.insert(dst);
+ }
+ 
+ bool Compiler::CombinedImageSamplerUsageHandler::begin_function_scope(const uint32_t *args, uint32_t length)
+@@ -4911,6 +4919,14 @@
+ 		add_hierarchy_to_comparison_ids(dep_id);
+ }
+ 
++void Compiler::CombinedImageSamplerUsageHandler::add_hierarchy_to_non_comparison_ids(uint32_t id)
++{
++	non_comparison_ids.insert(id);
++
++	for (auto &dep_id : dependency_hierarchy[id])
++		add_hierarchy_to_non_comparison_ids(dep_id);
++}
++
+ bool Compiler::CombinedImageSamplerUsageHandler::handle(Op opcode, const uint32_t *args, uint32_t length)
+ {
+ 	switch (opcode)
+@@ -4938,6 +4954,8 @@
+ 		// If we load a SampledImage and it will be used with Dref, propagate the state up.
+ 		if (dref_combined_samplers.count(args[1]) != 0)
+ 			add_hierarchy_to_comparison_ids(args[1]);
++		else if (type.basetype == SPIRType::SampledImage)
++			add_hierarchy_to_non_comparison_ids(args[1]);
+ 		break;
+ 	}
+ 
+@@ -4962,9 +4980,18 @@
+ 			// Mark the OpSampledImage itself as being comparison state.
+ 			comparison_ids.insert(result_id);
+ 		}
++		else
++			add_hierarchy_to_non_comparison_ids(image);
+ 		return true;
+ 	}
+ 
++	case OpImageFetch:
++	case OpImageSparseFetch:
++		if (length < 3)
++			return false;
++		add_hierarchy_to_non_comparison_ids(args[2]);
++		break;
++
+ 	default:
+ 		break;
+ 	}
+@@ -5195,7 +5222,8 @@
+ // explicitly marked with a color format, or if there are any sample/gather compare operations on it.
+ bool Compiler::is_depth_image(const SPIRType &type, uint32_t id) const
+ {
+-	return (type.image.depth && type.image.format == ImageFormatUnknown) || comparison_ids.count(id);
++	return (type.image.depth && type.image.format == ImageFormatUnknown) ||
++	       (comparison_ids.count(id) && !mixed_comparison_ids.count(id));
+ }
+ 
+ bool Compiler::type_is_opaque_value(const SPIRType &type) const
+--- a/spirv_cross.hpp
++++ b/spirv_cross.hpp
+@@ -972,6 +972,13 @@
+ 	// This set should only be queried for the existence of samplers which are already known to be variables or parameter IDs.
+ 	// Similar is implemented for images, as well as if subpass inputs are needed.
+ 	std::unordered_set<uint32_t> comparison_ids;
++
++	// Images which are sampled both with and without depth comparison. A texture can only have one type in MSL,
++	// and sampling a color texture through a depth type only returns its first component,
++	// so these are declared as color textures and reinterpreted for the comparisons.
++	// Only filled in if the backend opts in with track_mixed_comparison_images.
++	std::unordered_set<uint32_t> mixed_comparison_ids;
++	bool track_mixed_comparison_images = false;
+ 	bool need_subpass_input = false;
+ 	bool need_subpass_input_ms = false;
+ 
+@@ -1008,8 +1015,10 @@
+ 
+ 		std::unordered_map<uint32_t, std::unordered_set<uint32_t>> dependency_hierarchy;
+ 		std::unordered_set<uint32_t> comparison_ids;
++		std::unordered_set<uint32_t> non_comparison_ids;
+ 
+ 		void add_hierarchy_to_comparison_ids(uint32_t ids);
++		void add_hierarchy_to_non_comparison_ids(uint32_t ids);
+ 		bool need_subpass_input = false;
+ 		bool need_subpass_input_ms = false;
+ 		void add_dependency(uint32_t dst, uint32_t src);
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -2439,6 +2439,7 @@
+ 
+ 	build_function_control_flow_graphs_and_analyze();
+ 	update_active_builtins();
++	track_mixed_comparison_images = true;
+ 	analyze_image_and_sampler_usage();
+ 	analyze_sampled_image_usage();
+ 	analyze_texture_buffer_usage();
+@@ -8948,6 +8949,17 @@
+ 			statement("");
+ 			break;
+ 
++		case SPVFuncImplDepthTexture:
++			// Reinterprets a color texture as the depth texture which comparisons require.
++			statement("template<typename D, typename T>");
++			statement("static inline __attribute__((always_inline))");
++			statement("D spvDepthTexture(T tex)");
++			begin_scope();
++			statement("return reinterpret_cast<thread D &>(tex);");
++			end_scope();
++			statement("");
++			break;
++
+ 		case SPVFuncImplVariableDescriptor:
+ 			statement("template<typename T>");
+ 			statement("struct spvDescriptor");
+@@ -13556,6 +13568,31 @@
+ 	return constexpr_sampler && constexpr_sampler->ycbcr_conversion_enable && constexpr_sampler->planes > 1;
+ }
+ 
++// Returns whether the image is sampled both with and without depth comparison.
++bool CompilerMSL::image_is_mixed_comparison(uint32_t img) const
++{
++	auto *combined = maybe_get<SPIRCombinedImageSampler>(img);
++	uint32_t image_id = combined ? uint32_t(combined->image) : img;
++	return mixed_comparison_ids.count(image_id) != 0;
++}
++
++// Returns the texture to call a sampling function on, as a depth texture if the function compares.
++string CompilerMSL::to_texture_expression(uint32_t img, bool has_dref)
++{
++	auto *combined = maybe_get<SPIRCombinedImageSampler>(img);
++	uint32_t image_id = combined ? uint32_t(combined->image) : img;
++	auto expr = to_expression(image_id);
++	if (!has_dref || !image_is_mixed_comparison(img))
++		return expr;
++
++	// Every color texture type that can be compared has a depth counterpart, e.g. texture2d_array and depth2d_array.
++	auto type_name = image_type_glsl(expression_type(image_id), image_id, false);
++	if (type_name.compare(0, 7, "texture") != 0)
++		return expr;
++	add_spv_func_and_recompile(SPVFuncImplDepthTexture);
++	return join("spvDepthTexture<depth", type_name.substr(7), ">(", expr, ")");
++}
++
+ // Returns the texture sampling function string for the specified image and sampling characteristics.
+ string CompilerMSL::to_function_name(const TextureFunctionNameArguments &args)
+ {
+@@ -13572,7 +13609,7 @@
+ 	if (msl_options.swizzle_texture_samples && args.base.is_gather && !is_dynamic_img_sampler &&
+ 	    (!constexpr_sampler || !constexpr_sampler->ycbcr_conversion_enable))
+ 	{
+-		bool is_compare = comparison_ids.count(img);
++		bool is_compare = image_is_mixed_comparison(img) ? args.has_dref : comparison_ids.count(img) != 0;
+ 		add_spv_func_and_recompile(is_compare ? SPVFuncImplGatherCompareSwizzle : SPVFuncImplGatherSwizzle);
+ 		return is_compare ? "spvGatherCompareSwizzle" : "spvGatherSwizzle";
+ 	}
+@@ -13581,13 +13618,11 @@
+ 	if (args.has_array_offsets && !is_dynamic_img_sampler &&
+ 	    (!constexpr_sampler || !constexpr_sampler->ycbcr_conversion_enable))
+ 	{
+-		bool is_compare = comparison_ids.count(img);
++		bool is_compare = image_is_mixed_comparison(img) ? args.has_dref : comparison_ids.count(img) != 0;
+ 		add_spv_func_and_recompile(is_compare ? SPVFuncImplGatherCompareConstOffsets : SPVFuncImplGatherConstOffsets);
+ 		return is_compare ? "spvGatherCompareConstOffsets" : "spvGatherConstOffsets";
+ 	}
+ 
+-	auto *combined = maybe_get<SPIRCombinedImageSampler>(img);
+-
+ 	// Texture reference
+ 	string fname;
+ 	if (needs_chroma_reconstruction(constexpr_sampler) && !is_dynamic_img_sampler)
+@@ -13696,7 +13731,7 @@
+ 	}
+ 	else
+ 	{
+-		fname = to_expression(combined ? combined->image : img) + ".";
++		fname = to_texture_expression(img, args.has_dref) + ".";
+ 
+ 		// Texture function and sampler
+ 		if (args.base.is_fetch)
+@@ -13762,13 +13797,12 @@
+ 		else if ((!constexpr_sampler || !constexpr_sampler->ycbcr_conversion_enable) &&
+ 		         msl_options.swizzle_texture_samples && args.base.is_gather)
+ 		{
+-			auto *combined = maybe_get<SPIRCombinedImageSampler>(img);
+-			farg_str += to_expression(combined ? combined->image : img);
++			farg_str += to_texture_expression(img, args.dref != 0);
+ 		}
+ 
+ 		// Gathers with constant offsets call a special function, so include the texture.
+ 		if (args.has_array_offsets)
+-			farg_str += to_expression(img);
++			farg_str += to_texture_expression(img, args.dref != 0);
+ 
+ 		// Sampler reference
+ 		if (!args.base.is_fetch)
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -946,6 +946,7 @@
+ 		SPVFuncImplConvertYCbCrBT2020,
+ 		SPVFuncImplDynamicImageSampler,
+ 		SPVFuncImplRayQueryIntersectionParams,
++		SPVFuncImplDepthTexture,
+ 		SPVFuncImplVariableDescriptor,
+ 		SPVFuncImplVariableSizedDescriptor,
+ 		SPVFuncImplVariableDescriptorArray,
+@@ -1011,6 +1012,8 @@
+ 	std::string to_func_call_arg(const SPIRFunction::Parameter &arg, uint32_t id) override;
+ 	std::string to_name(uint32_t id, bool allow_alias = true) const override;
+ 	std::string to_function_name(const TextureFunctionNameArguments &args) override;
++	std::string to_texture_expression(uint32_t img, bool has_dref);
++	bool image_is_mixed_comparison(uint32_t img) const;
+ 	std::string to_function_args(const TextureFunctionArguments &args, bool *p_forward) override;
+ 	std::string to_initializer_expression(const SPIRVariable &var) override;
+ 	std::string to_zero_initialized_expression(uint32_t type_id) override;

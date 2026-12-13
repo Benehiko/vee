@@ -1,0 +1,55 @@
+MoltenVK (utmapp fork): advertise VK_EXT_depth_clip_enable.
+
+DXVK requires depthClipEnable since 3.2 and finds no usable adapter without
+it, so Direct3D 8 to 11 games fail to start on stock Proton. MoltenVK already
+encodes the state, through Metal's depth clip mode, and already exposes
+vkCmdSetDepthClipEnableEXT. Report the extension and its feature, and honor
+the pipeline's static depth clip state.
+
+--- a/Docs/MoltenVK_Runtime_UserGuide.md	2026-12-13 01:08:28
++++ b/Docs/MoltenVK_Runtime_UserGuide.md	2026-12-13 01:08:12
+@@ -336,6 +336,7 @@
+ - `VK_EXT_debug_report`
+ - `VK_EXT_debug_utils`
+ - `VK_EXT_depth_clip_control`
++- `VK_EXT_depth_clip_enable`
+ - `VK_EXT_descriptor_indexing`
+   - *Initial release limited to Metal Tier 1: 96/128 textures,
+     16 samplers, except macOS 11.0 (Big Sur) or later, or on older versions of macOS using
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm	2026-12-13 01:08:28
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm	2026-12-13 01:08:12
+@@ -681,6 +681,11 @@
+ 				depthFeatures->depthClipControl = true;
+ 				break;
+ 			}
++			case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT: {
++				auto* depthFeatures = (VkPhysicalDeviceDepthClipEnableFeaturesEXT*)next;
++				depthFeatures->depthClipEnable = _features.depthClamp;
++				break;
++			}
+ 			case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: {
+ 				auto* extDynState = (VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*)next;
+ 				extDynState->extendedDynamicState = true;
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm	2026-12-13 01:08:28
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm	2026-12-13 01:08:12
+@@ -879,7 +879,9 @@
+ 		_staticStateData.patchControlPoints = pCreateInfo->pTessellationState->patchControlPoints;
+ 
+ 	if (const VkPipelineRasterizationStateCreateInfo* rs = pCreateInfo->pRasterizationState) {
+-		_staticStateData.enable.set(MVKRenderStateEnableFlag::DepthClamp, rs->depthClampEnable);
++		// Metal either clips or clamps. An explicit depth clip state decides which; without one, clamping turns clipping off.
++		auto* depthClip = mvkFindStructInChain<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(rs, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT);
++		_staticStateData.enable.set(MVKRenderStateEnableFlag::DepthClamp, depthClip ? !depthClip->depthClipEnable : rs->depthClampEnable);
+ 		_staticStateData.enable.set(MVKRenderStateEnableFlag::DepthBias, rs->depthBiasEnable);
+ 		_staticStateData.setCullMode(rs->cullMode);
+ 		_staticStateData.setFrontFace(rs->frontFace);
+--- a/MoltenVK/MoltenVK/Layers/MVKExtensions.def	2026-12-13 01:08:28
++++ b/MoltenVK/MoltenVK/Layers/MVKExtensions.def	2026-12-13 01:08:12
+@@ -137,6 +137,7 @@
+ MVK_EXTENSION(EXT_debug_report,                         EXT_DEBUG_REPORT,                         INSTANCE, 10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_debug_utils,                          EXT_DEBUG_UTILS,                          INSTANCE, 10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_depth_clip_control,                   EXT_DEPTH_CLIP_CONTROL,                   DEVICE,   10.11,  8.0,  1.0)
++MVK_EXTENSION(EXT_depth_clip_enable,                    EXT_DEPTH_CLIP_ENABLE,                    DEVICE,   10.11, 11.0,  1.0)
+ MVK_EXTENSION(EXT_descriptor_indexing,                  EXT_DESCRIPTOR_INDEXING,                  DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_extended_dynamic_state,               EXT_EXTENDED_DYNAMIC_STATE,               DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_extended_dynamic_state2,              EXT_EXTENDED_DYNAMIC_STATE_2,             DEVICE,   10.11,  8.0,  1.0)
