@@ -1,0 +1,29 @@
+virtio-gpu: accept up to 262144 backing entries for one resource.
+
+The guest describes a resource's memory as a list of physically contiguous
+pieces. QEMU refuses a list of more than 16384, though neither the virtio
+specification nor the Linux driver has such a limit. The length of the list
+depends on how fragmented the guest's memory is, so a large texture upload
+fails now and then: at login, KDE's plasmashell sent one with 27388 entries
+(107 MiB or more). virglrenderer then finds no such resource, stops the
+program's context, and the desktop stays without wallpaper and panel.
+
+262144 entries cover 1 GiB in 4K pages and still bound what a guest can make
+QEMU allocate.
+
+diff --git a/hw/display/virtio-gpu.c b/hw/display/virtio-gpu.c
+--- a/hw/display/virtio-gpu.c
++++ b/hw/display/virtio-gpu.c
+@@ -892,10 +892,10 @@ int virtio_gpu_create_mapping_iov(VirtIOGPU *g,
+     size_t esize, s;
+     int e, v;
+ 
+-    if (nr_entries > 16384) {
++    if (nr_entries > 262144) {
+         qemu_log_mask(LOG_GUEST_ERROR,
+-                      "%s: nr_entries is too big (%d > 16384)\n",
++                      "%s: nr_entries is too big (%u > 262144)\n",
+                       __func__, nr_entries);
+         return -1;
+     }
+ 
