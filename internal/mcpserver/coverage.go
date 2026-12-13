@@ -76,6 +76,11 @@ var CLICoverage = map[string]Coverage{
 	"runner":          {Exempt: "parent command; see subcommand entries"},
 	"runner key":      {Tools: []string{"runner_key"}},
 	"runner snapshot": {Tools: []string{"runner_snapshot"}},
+	"debug":           {Exempt: "parent command; see subcommand entries"},
+	"debug trace":     {Tools: []string{"vm_debug_trace"}},
+	"debug report":    {Tools: []string{"vm_debug_trace"}, Note: "the tool returns the report with the trace; reprinting a saved one stays CLI-only"},
+	"debug crashes":   {Tools: []string{"vm_debug_crashes"}},
+	"debug setup":     {Tools: []string{"vm_exec"}, Note: "installs packages with the guest's package manager, which vm_exec can do"},
 	"version":         {Exempt: "the server reports its version in the MCP initialize handshake"},
 	"mcp":             {Exempt: "is the MCP server"},
 }

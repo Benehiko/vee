@@ -258,6 +258,10 @@ then restart the VM) and that the game was not launched muted.
 
 ## Troubleshooting
 
+`vee debug trace <vm>` names what limits a running game's frame rate, and
+`vee debug crashes <vm>` collects what a crash left behind; see
+[vee debug]({{< relref "/commands/debug" >}}).
+
 `~/.vee/vms/<vm>/qemu.log` on the Mac holds QEMU's, the render server's and
 MoltenVK's output; start there.
 

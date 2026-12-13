@@ -106,6 +106,20 @@ func (s *server) registerOps(srv *mcp.Server) []string {
 	}, s.vmMove)
 
 	addTool(srv, &names, &mcp.Tool{
+		Name: "vm_debug_trace",
+		Description: "Record the program that draws most frames in a running Linux VM and report what limits its frame rate: frame times, hitches with their likely cause, " +
+			"guest thread load and, on a Mac, GPU, Venus render thread and Metal shader compiler load. Blocks for duration_seconds.",
+		Annotations: readOnly,
+	}, s.vmDebugTrace)
+
+	addTool(srv, &names, &mcp.Tool{
+		Name: "vm_debug_crashes",
+		Description: "Collect crash evidence: the guest's core dumps, kernel messages and Proton log errors; errors QEMU and its render server logged since the latest boot; " +
+			"macOS crash reports; and GPU resets. The host parts also work while the VM is stopped.",
+		Annotations: readOnly,
+	}, s.vmDebugCrashes)
+
+	addTool(srv, &names, &mcp.Tool{
 		Name: "vm_resize",
 		Description: "Grow a VM's boot disk to an absolute size (\"60G\") or by a relative amount (\"+40G\"). Shrinking is refused. " +
 			"A running VM is stopped first and restarted afterwards unless restart=false. " +

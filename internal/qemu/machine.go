@@ -616,6 +616,9 @@ func (q *BaseMachine) start(ctx context.Context, detach bool) (*StartResult, err
 		if err := os.MkdirAll(q.AbsolutePath(), 0o750); err != nil {
 			return nil, err
 		}
+		if err := rotateLog(logPath, MaxOldLog); err != nil {
+			return nil, fmt.Errorf("rotate %s: %w", logPath, err)
+		}
 		//nolint:gosec // logPath is derived from the VM's own storage dir (AbsolutePath()/qemu.log), not user input.
 		logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
