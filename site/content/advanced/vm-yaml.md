@@ -81,6 +81,7 @@ created_at: 2026-01-01T00:00:00Z
 | `guest_agent` | bool | Enable QGA virtio-serial socket |
 | `vga` | string | VGA device type; set to `none` for passthrough |
 | `extra_devices` | []string | Additional `-device` arguments passed to QEMU |
+| `no_clipboard` | bool | Keep the Mac's clipboard out of the guest. By default a windowed QEMU guest on macOS shares it (text only) |
 | `created_at` | timestamp | Creation time (set automatically) |
 
 ### macos

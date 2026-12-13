@@ -324,6 +324,7 @@ type vmCreateIn struct {
 	HeliosBootstrapVGA bool     `json:"helios_bootstrap_vga,omitempty" jsonschema:"attach a standard VGA adapter during the Windows install only (use if the install screen stays blank)"`
 	Pointer            string   `json:"pointer,omitempty" jsonschema:"guest pointing device for gpu_mode=virtio: tablet (absolute, default) or mouse (relative; pointer-locked games need it for mouse-look)"`
 	FullScreen         bool     `json:"full_screen,omitempty" jsonschema:"open the VM window in full screen; the guest desktop takes the screen's resolution"`
+	NoClipboard        bool     `json:"no_clipboard,omitempty" jsonschema:"keep the host clipboard out of the guest; by default vee shares clipboard text with windowed guests on macOS hosts"`
 
 	// Shares and SSH.
 	VirtiofsDir string `json:"virtiofs_dir,omitempty" jsonschema:"host directory shared into the guest via virtiofs"`
@@ -617,6 +618,7 @@ func (s *server) vmCreate(ctx context.Context, _ *mcp.CallToolRequest, in vmCrea
 		HeliosBootstrapVGA: in.HeliosBootstrapVGA,
 		Pointer:            in.Pointer,
 		FullScreen:         in.FullScreen,
+		NoClipboard:        in.NoClipboard,
 		VirtiofsDir:        in.VirtiofsDir,
 		VirtiofsTag:        in.VirtiofsTag,
 		VirtiofsReadonly:   in.VirtiofsRO,

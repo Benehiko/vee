@@ -67,6 +67,7 @@ var (
 	createPointer       string
 	createFullScreen    bool
 	createAudio         bool
+	createClipboard     bool
 	createGPUHostMem    string
 	createHeliosSetup   string
 	createQemuBinary    string
@@ -624,6 +625,7 @@ func optsFromFlags(cmd *cobra.Command, name string) build.Opts {
 	}
 	opts.FullScreen = createFullScreen
 	opts.Audio = createAudio
+	opts.NoClipboard = !createClipboard
 	if cmd.Flags().Changed("helios-setup") {
 		opts.HeliosSetup = createHeliosSetup
 	}
@@ -729,6 +731,7 @@ func init() {
 	createCmd.Flags().StringVar(&createGPUGLBackend, "gpu-gl-backend", "", "Host OpenGL backend for --gpu-mode=virtio: on (Linux EGL), es (ANGLE/Metal, macOS default) or core (native macOS, unstable). Empty picks the host default")
 	createCmd.Flags().BoolVar(&createGPUVenus, "gpu-venus", false, "Enable Vulkan-over-virtio (Venus) on the virtio-gpu-gl device (--gpu-mode=virtio). Experimental: needs a Venus-capable QEMU and a host Vulkan driver; the guest needs the Mesa vulkan-virtio ICD, so Linux guests only. On macOS hosts it needs macOS 26 or later and a QEMU bundle that ships a render server (qemu-11.1.0-vee3 or later)")
 	createCmd.Flags().BoolVar(&createAudio, "audio", false, "Attach an output-only sound card played through the host (Core Audio on macOS); QEMU backend only")
+	createCmd.Flags().BoolVar(&createClipboard, "clipboard", true, "Share the host clipboard (text) with a windowed guest on macOS; --clipboard=false keeps it out of the guest. Change later with vee config --clipboard")
 	createCmd.Flags().BoolVar(&createFullScreen, "full-screen", false, "Open the VM window in full screen; the guest desktop takes the screen's resolution. Change later with vee config --full-screen")
 	createCmd.Flags().StringVar(&createPointer, "pointer", "", "Guest pointing device for --gpu-mode=virtio: tablet (absolute, default: host cursor maps onto the guest, no grab) or mouse (relative: the window grabs the cursor and sends deltas, which pointer-locked games need for mouse-look; Ctrl+Alt+G releases)")
 	createCmd.Flags().StringVar(&createHeliosSetup, "helios-setup", "", "Path to HeliosSetup.exe (from Helios' helios-windows-x64-*.zip) installed unattended in the guest; required by --gpu-mode=helios")

@@ -32,6 +32,7 @@ vee create <name> [flags]
 | `--helios-setup` | `--gpu-mode=helios`: path to `HeliosSetup.exe`, installed unattended in the guest |
 | `--helios-bootstrap-vga` | `--gpu-mode=helios`: standard VGA adapter during the Windows install only |
 | `--full-screen` | Open the VM window in full screen; the guest desktop takes the screen's resolution |
+| `--clipboard` | Share the Mac's clipboard (text) with a windowed guest. On by default; `--clipboard=false` turns it off |
 | `--qemu-binary` | Per-VM qemu-system binary instead of vee's managed build (helios needs the `qemu-helios` fork) |
 | `--qemu-env` | `KEY=VALUE` added to the QEMU process environment (repeatable) |
 | `--vnc` | `--gpu-mode=helios`: VNC address, e.g. `127.0.0.1:3` (default: derived from the VM name) |
