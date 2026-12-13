@@ -18,7 +18,7 @@ LDFLAGS     := -s -w \
   -X $(VERSION_PKG).date=$(DATE)
 
 CONTAINER_RUNTIME := $(shell command -v nerdctl 2>/dev/null || command -v docker 2>/dev/null)
-HUGO_IMAGE        := hugomods/hugo:go-git-0.147.0
+HUGO_IMAGE        := hugomods/hugo:go-git-0.165.0
 
 # The Virtualization.framework helper (cgo + codesign) is only buildable on
 # Apple Silicon macOS. There it is part of the regular build/install chain so
