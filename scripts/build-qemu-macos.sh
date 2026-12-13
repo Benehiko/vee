@@ -439,10 +439,12 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # Metal has 64-bit atomic min and max (Apple9, or Apple8 with Mac2); it needs
   # the matching SPIRV-Cross patch below. moltenvk-draw-indirect-count.patch
   # implements vkCmdDraw*IndirectCount, which MoltenVK left empty.
+  # moltenvk-depth-clip-enable.patch reports an extension that DXVK requires.
   MVK_PATCH_APPLIED=""
   for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-draw-indirect-count.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-draw-indirect-count.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-depth-clip-enable.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
@@ -456,11 +458,13 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # script ignores a SPIRV_CROSS_ROOT environment variable).
   # The int64 patch translates 64-bit atomic min and max on buffers to Metal;
   # the copy-object patch fixes "*arr[i] = x" for stores through a copied
-  # access-chain pointer.
+  # access-chain pointer. The color-depth patch keeps the colors of textures that
+  # DXVK's Direct3D 9 shaders sample both plainly and with a depth comparison.
   SPVC_PATCH=""
   for p in "$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-int64-atomic-min-max.patch" \
-           "$SCRIPT_DIR/patches/spirv-cross-copy-object-access-chain.patch"; do
+           "$SCRIPT_DIR/patches/spirv-cross-copy-object-access-chain.patch" \
+           "$SCRIPT_DIR/patches/spirv-cross-msl-color-depth-images.patch"; do
     if [[ -f "$p" ]]; then SPVC_PATCH="${SPVC_PATCH:+$SPVC_PATCH }$p"; fi
   done
   SPVC_ROOT=""
