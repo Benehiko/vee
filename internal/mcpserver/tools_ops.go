@@ -123,7 +123,7 @@ func (s *server) registerOps(srv *mcp.Server) []string {
 		Name: "vm_resize",
 		Description: "Grow a VM's boot disk to an absolute size (\"60G\") or by a relative amount (\"+40G\"). Shrinking is refused. " +
 			"A running VM is stopped first and restarted afterwards unless restart=false. " +
-			"The guest claims the new space itself; the result's guest_hint says how (cloud-init Linux guests do it automatically on the next boot).",
+			"The guest claims the new space itself; the result's guest_hint says how. If the resize fails, a VM that was running is started again.",
 	}, s.vmResize)
 
 	addTool(srv, &names, &mcp.Tool{
@@ -626,12 +626,19 @@ func (s *server) vmResize(ctx context.Context, _ *mcp.CallToolRequest, in vmResi
 			return nil, vmResizeOut{}, fmt.Errorf("stop VM before resize: %w", err)
 		}
 	}
+	restart := wasRunning && (in.Restart == nil || *in.Restart)
 	res, err := s.mgr.ResizeBootDisk(ctx, in.Name, in.Size)
 	if err != nil {
-		return nil, vmResizeOut{}, err
+		if !restart {
+			return nil, vmResizeOut{}, err
+		}
+		if startErr := s.startDetached(ctx, in.Name); startErr != nil {
+			return nil, vmResizeOut{}, errors.Join(err, fmt.Errorf("restart after failed resize: %w", startErr))
+		}
+		return nil, vmResizeOut{}, fmt.Errorf("%w (the VM was restarted)", err)
 	}
 	out := vmResizeOut{Name: in.Name, Path: res.Path, OldSize: res.OldSize, NewSize: res.NewSize, GuestHint: res.GuestHint}
-	if wasRunning && (in.Restart == nil || *in.Restart) {
+	if restart {
 		if err := s.startDetached(ctx, in.Name); err != nil {
 			return nil, out, fmt.Errorf("disk resized, but restart failed: %w", err)
 		}

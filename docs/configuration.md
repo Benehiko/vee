@@ -78,6 +78,34 @@ This is different from `--boot-disk`, which boots from a disk vee does not
 manage. If you pass `--boot-disk` there is no managed qcow2 image to relocate, so
 `--boot-disk-path` has no effect.
 
+## Growing a boot disk
+
+`vee resize` grows a VM's managed boot disk. The size is absolute (`100G`) or
+relative (`+40G`); shrinking is refused.
+
+```sh
+vee resize mydesk 100G
+vee resize mydesk +40G --yes    # stop, resize and start without prompts
+```
+
+The VM must be stopped while its image grows, so vee stops a running VM first
+and starts it again afterwards, also when the resize fails.
+
+The guest must then claim the new space. cloud-init does not do this: vee
+detaches its seed after the first boot, which switches cloud-init off. Run
+these steps inside a Linux guest, with the resize command that matches its
+filesystem:
+
+```sh
+findmnt -no SOURCE,FSTYPE /          # root partition, e.g. /dev/vda3 btrfs
+sudo growpart /dev/vda 3             # disk and partition number from above
+sudo btrfs filesystem resize max /   # btrfs
+sudo resize2fs /dev/vda3             # ext4
+sudo xfs_growfs /                    # xfs
+```
+
+For Windows, see [Disk size](windows-guests.md#disk-size).
+
 ## Booting a disk vee does not manage (`--boot-disk`)
 
 `--boot-disk` boots from storage that already exists, instead of from a fresh

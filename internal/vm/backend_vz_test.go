@@ -16,7 +16,7 @@ import (
 )
 
 func TestVZShutdownArgs(t *testing.T) {
-	args := vzShutdownArgs("vee", "192.168.64.9", "/Users/someone")
+	args := vzShutdownArgs("vee", "192.168.64.9", "/Users/someone", macShutdownCmd)
 
 	// The command must be able to run unattended: a prompt would hang `vee
 	// stop` until its grace period expired, which is the bug this fixes.

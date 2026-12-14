@@ -1139,7 +1139,8 @@ func ResolveIPFromQGA(ctx context.Context, qgaSocket string) (string, error) {
 	return "", fmt.Errorf("no non-loopback IPv4 found via guest agent")
 }
 
-// Stop sends a graceful QMP powerdown and waits for the process to exit.
+// Stop asks the guest to power off and waits for the process to exit, killing
+// it when the guest does not comply in time.
 // The shutdown is recorded as user-initiated, so the daemon will NOT
 // restart the VM on its next autostart pass.
 func (m *Manager) Stop(ctx context.Context, name string) error {
@@ -1161,20 +1162,22 @@ func (m *Manager) stopWithReason(ctx context.Context, name, reason string) error
 	}
 
 	m.gracefulShutdown(ctx, name, state)
-
-	// Wait up to 30s for the process to exit.
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if !isAlive(state.PID) {
-			break
+	stopped := awaitShutdown(state.PID, defaultStopTiming, func() error {
+		err := m.guestPoweroff(ctx, name, state)
+		if err != nil {
+			m.provider.Logger().Warn("guest poweroff over ssh failed",
+				zap.String("vm", name), zap.Error(err))
 		}
-		time.Sleep(500 * time.Millisecond)
-	}
-
-	if isAlive(state.PID) {
-		proc, err := os.FindProcess(state.PID)
-		if err == nil {
-			_ = proc.Kill()
+		return err
+	})
+	if !stopped {
+		m.provider.Logger().Warn("guest did not power off in time; killing the VM",
+			zap.String("vm", name), zap.Int("pid", state.PID))
+		// stderr, not stdout: the manager also runs under the MCP server, whose
+		// stdout carries the protocol.
+		fmt.Fprintf(os.Stderr, "Warning: %q did not power off in time, so vee killed it; unsaved guest data may be lost\n", name)
+		if err := killAndWait(state.PID); err != nil {
+			return fmt.Errorf("stop VM %q: %w", name, err)
 		}
 	}
 
@@ -1238,10 +1241,8 @@ func (m *Manager) forceStopWithReason(_ context.Context, name, reason string) er
 		return fmt.Errorf("VM %q is not running", name)
 	}
 
-	if isAlive(state.PID) {
-		if proc, err := os.FindProcess(state.PID); err == nil {
-			_ = proc.Kill()
-		}
+	if err := killAndWait(state.PID); err != nil {
+		return fmt.Errorf("stop VM %q: %w", name, err)
 	}
 	for _, pid := range state.VirtiofsdPIDs {
 		if pid > 0 && isAlive(pid) {

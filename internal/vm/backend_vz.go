@@ -851,10 +851,14 @@ func (m *Manager) vzShutdownOverSSH(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	shutdownCmd := linuxShutdownCmd
+	if cfg.MacOS != nil {
+		shutdownCmd = macShutdownCmd
+	}
 	shutdownCtx, cancel := context.WithTimeout(ctx, vzShutdownTimeout)
 	defer cancel()
 	//nolint:gosec // ssh from LookPath; arguments are vee-derived
-	out, err := exec.CommandContext(shutdownCtx, sshBin, vzShutdownArgs(cfg.SSHUsername(), ip, home)...).CombinedOutput()
+	out, err := exec.CommandContext(shutdownCtx, sshBin, vzShutdownArgs(cfg.SSHUsername(), ip, home, shutdownCmd)...).CombinedOutput()
 	if err != nil {
 		// Losing the connection is the expected outcome of a successful
 		// shutdown, so only a refusal is worth reporting.
@@ -871,7 +875,7 @@ func (m *Manager) vzShutdownOverSSH(ctx context.Context, name string) error {
 // for a password, and host-key changes are accepted rather than blocking — vee
 // tracks guest identity itself, and a recreated guest legitimately has a new
 // key.
-func vzShutdownArgs(user, ip, home string) []string {
+func vzShutdownArgs(user, ip, home, shutdownCmd string) []string {
 	return []string{
 		"-i", filepath.Join(home, ".vee", "ssh", "id_ed25519"),
 		"-o", "BatchMode=yes",
@@ -879,6 +883,6 @@ func vzShutdownArgs(user, ip, home string) []string {
 		"-o", "UserKnownHostsFile=" + filepath.Join(home, ".vee", "ssh", "known_hosts"),
 		"-o", "ConnectTimeout=5",
 		user + "@" + ip,
-		"sudo -n /sbin/shutdown -h now",
+		shutdownCmd,
 	}
 }
