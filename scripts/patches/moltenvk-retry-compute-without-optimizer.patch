@@ -1,0 +1,231 @@
+Build a compute pipeline again without Metal's optimizer if Metal fails on it.
+
+Metal's compiler crashes on some valid shaders. Control (the DirectX 12 game)
+has a light-culling shader that takes MTLCompilerService down with a
+segmentation fault inside Apple's AGX backend, on an M4 Max with macOS 27.2. The
+pipeline failed with XPC_ERROR_CONNECTION_INTERRUPTED. Under Venus a missing
+pipeline is fatal: the first bind breaks the guest's whole Vulkan context.
+
+The language version, math mode, optimization level and pipeline descriptor make
+no difference to that crash. Turning the optimizer off in the source avoids it.
+When a compute pipeline fails, compile its source once more with "#pragma clang
+optimize off" and log a warning if that works. Such code can run many times
+slower (17 times in one synthetic kernel), so no other pipeline uses it.
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+index bb0f8b3..620ca07 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+@@ -481,7 +481,9 @@ public:
+ 
+ protected:
+     MVKMTLFunction getMTLFunction(const VkComputePipelineCreateInfo* pCreateInfo,
+-								  VkPipelineCreationFeedback* pStageFB);
++								  VkPipelineCreationFeedback* pStageFB,
++								  bool unoptimized = false);
++	id<MTLComputePipelineState> newMTLPipelineState(const VkComputePipelineCreateInfo* pCreateInfo, id<MTLFunction> mtlFunc);
+ 	uint32_t getImplicitBufferIndex(uint32_t bufferIndexOffset);
+ 
+     id<MTLComputePipelineState> _mtlPipelineState;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 05a33d5..47ee0a8 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -2833,20 +2833,17 @@ MVKComputePipeline::MVKComputePipeline(MVKDevice* device,
+ 
+ 	id<MTLFunction> mtlFunc = func.getMTLFunction();
+ 	if (mtlFunc) {
+-		MTLComputePipelineDescriptor* plDesc = [MTLComputePipelineDescriptor new];	// temp retain
+-		plDesc.computeFunction = mtlFunc;
+-		plDesc.maxTotalThreadsPerThreadgroup = _mtlThreadgroupSize.width * _mtlThreadgroupSize.height * _mtlThreadgroupSize.depth;
+-		plDesc.threadGroupSizeIsMultipleOfThreadExecutionWidth = mvkIsAnyFlagEnabled(pCreateInfo->stage.flags, VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT);
+-
+-		// Metal does not allow the name of the pipeline to be changed after it has been created,
+-		// and we need to create the Metal pipeline immediately to provide error feedback to app.
+-		// The best we can do at this point is set the pipeline name from the layout.
+-		setMetalObjectLabel(plDesc, ((MVKPipelineLayout*)pCreateInfo->layout)->getDebugName());
+-
+-		MVKComputePipelineCompiler* plc = new MVKComputePipelineCompiler(this);
+-		_mtlPipelineState = plc->newMTLComputePipelineState(plDesc);	// retained
+-		plc->destroy();
+-		[plDesc release];															// temp release
++		_mtlPipelineState = newMTLPipelineState(pCreateInfo, mtlFunc);	// retained
++		if ( !_mtlPipelineState ) {
++			// Metal's compiler crashes on some valid shaders, yet compiles them with its optimizer off.
++			// Such a shader runs slower, but few apps survive a missing pipeline.
++			mtlFunc = getMTLFunction(pCreateInfo, pStageFB, true).getMTLFunction();
++			if (mtlFunc) { _mtlPipelineState = newMTLPipelineState(pCreateInfo, mtlFunc); }	// retained
++			if (_mtlPipelineState) {
++				clearConfigurationResult();
++				reportMessage(MVK_CONFIG_LOG_LEVEL_WARNING, "Compiled the compute pipeline that failed above with Metal's optimizer off. It works, but may run slower.");
++			}
++		}
+ 
+ 		if ( !_mtlPipelineState ) { _hasValidMTLPipelineStates = false; }
+ 	} else {
+@@ -2861,14 +2858,36 @@ MVKComputePipeline::MVKComputePipeline(MVKDevice* device,
+ 	verifyImplicitBuffers(_stageResources.implicitBuffers, "Compute", _descriptorBufferCounts.stages[kMVKShaderStageCompute], this);
+ }
+ 
++// Returns a new (retained) pipeline state for the function, or nil if Metal cannot compile it.
++id<MTLComputePipelineState> MVKComputePipeline::newMTLPipelineState(const VkComputePipelineCreateInfo* pCreateInfo,
++																	id<MTLFunction> mtlFunc) {
++	MTLComputePipelineDescriptor* plDesc = [MTLComputePipelineDescriptor new];	// temp retain
++	plDesc.computeFunction = mtlFunc;
++	plDesc.maxTotalThreadsPerThreadgroup = _mtlThreadgroupSize.width * _mtlThreadgroupSize.height * _mtlThreadgroupSize.depth;
++	plDesc.threadGroupSizeIsMultipleOfThreadExecutionWidth = mvkIsAnyFlagEnabled(pCreateInfo->stage.flags, VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT);
++
++	// Metal does not allow the name of the pipeline to be changed after it has been created,
++	// and we need to create the Metal pipeline immediately to provide error feedback to app.
++	// The best we can do at this point is set the pipeline name from the layout.
++	setMetalObjectLabel(plDesc, ((MVKPipelineLayout*)pCreateInfo->layout)->getDebugName());
++
++	MVKComputePipelineCompiler* plc = new MVKComputePipelineCompiler(this);
++	id<MTLComputePipelineState> pipelineState = plc->newMTLComputePipelineState(plDesc);	// retained
++	plc->destroy();
++	[plDesc release];															// temp release
++	return pipelineState;
++}
++
+ // Returns a MTLFunction to use when creating the MTLComputePipelineState.
++// With unoptimized set, returns the function of an earlier call again, compiled with Metal's optimizer off.
+ MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateInfo* pCreateInfo,
+-												  VkPipelineCreationFeedback* pStageFB) {
++												  VkPipelineCreationFeedback* pStageFB,
++												  bool unoptimized) {
+ 
+     const VkPipelineShaderStageCreateInfo* pSS = &pCreateInfo->stage;
+     if ( !mvkAreAllFlagsEnabled(pSS->stage, VK_SHADER_STAGE_COMPUTE_BIT) ) { return MVKMTLFunctionNull; }
+ 
+-	_module = getOrCreateShaderModule(_device, pSS, _ownsModule);
++	if ( !_module ) { _module = getOrCreateShaderModule(_device, pSS, _ownsModule); }
+ 
+ 	warnIfUnsupportedRobustnessEnabled(this, pSS);
+ 
+@@ -2918,7 +2937,8 @@ MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateI
+ 	shaderConfig.options.mslOptions.indirect_params_buffer_index = _stageResources.implicitBuffers.ids[MVKImplicitBuffer::DispatchBase];
+ 	shaderConfig.options.mslOptions.replace_recursive_inputs = mvkOSVersionIsAtLeast(14.0, 17.0, 1.0);
+ 
+-    MVKMTLFunction func = _module->getMTLFunction(&shaderConfig, pSS->pSpecializationInfo, this, pStageFB);
++    MVKMTLFunction func = _module->getMTLFunction(&shaderConfig, pSS->pSpecializationInfo, this, pStageFB, unoptimized);
++	if (unoptimized) { return func; }		// The first call recorded the resources, which are the same.
+ 	if ( !func.getMTLFunction() ) {
+ 		if (shouldFailOnPipelineCompileRequired()) {
+ 			setConfigurationResult(VK_PIPELINE_COMPILE_REQUIRED);
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+index c76c3d1..9e8a5ee 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -141,13 +141,15 @@ protected:
+ 
+ 	MVKMTLFunction getMTLFunction(const VkSpecializationInfo* pSpecializationInfo,
+ 								  VkPipelineCreationFeedback* pShaderFeedback,
+-								  MVKShaderModule* shaderModule);
++								  MVKShaderModule* shaderModule,
++								  bool unoptimized = false);
+ 	void handleCompilationError(NSError* err, const char* opDesc);
+     MTLFunctionConstant* getFunctionConstant(NSArray<MTLFunctionConstant*>* mtlFCs, NSUInteger mtlFCID);
+ 	void compileLibrary(const std::string& msl,
+ 						const std::vector<std::pair<uint32_t, MVKShaderMacroValue> >* specializationMacroDef = nullptr);
+ 	void compressMSL(const std::string& msl);
+ 	void decompressMSL(std::string& msl);
++	MVKShaderLibrary* getUnoptimizedVariant();
+ 	MVKCompressor<std::string>& getCompressedMSL() { return _compressedMSL; }
+ 
+ 	MVKVulkanAPIDeviceObject* _owner;
+@@ -159,6 +161,9 @@ protected:
+ 	bool _maySpecializeWithMacro;
+ 	/** Can only be populated when _maySpecializeWithMacro is true */
+ 	std::map<std::vector<std::pair<uint32_t, MVKShaderMacroValue>>, MVKShaderLibrary *> _specializationVariants;
++	/** The same source compiled without Metal's optimizer, created on first use. */
++	MVKShaderLibrary* _unoptimizedVariant = nullptr;
++	std::mutex _unoptimizedVariantLock;
+ };
+ 
+ 
+@@ -247,11 +252,12 @@ public:
+ 	/** Returns the debug report object type of this object. */
+ 	VkDebugReportObjectTypeEXT getVkDebugReportObjectType() override { return VK_DEBUG_REPORT_OBJECT_TYPE_SHADER_MODULE_EXT; }
+ 
+-	/** Returns the Metal shader function, possibly specialized. */
++	/** Returns the Metal shader function, possibly specialized. Set unoptimized to compile it without Metal's optimizer. */
+ 	MVKMTLFunction getMTLFunction(mvk::SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 								  const VkSpecializationInfo* pSpecializationInfo,
+ 								  MVKPipeline* pipeline,
+-								  VkPipelineCreationFeedback* pShaderFeedback);
++								  VkPipelineCreationFeedback* pShaderFeedback,
++								  bool unoptimized = false);
+ 
+ 	/** Convert the SPIR-V to MSL, using the specified shader conversion configuration. */
+ 	bool convert(mvk::SPIRVToMSLConversionConfiguration* pShaderConfig,
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+index 6dd41b8..7afd87e 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -71,10 +71,16 @@ static uint32_t getWorkgroupDimensionSize(const SPIRVWorkgroupSizeDimension& wgD
+ 
+ MVKMTLFunction MVKShaderLibrary::getMTLFunction(const VkSpecializationInfo* pSpecializationInfo,
+ 												VkPipelineCreationFeedback* pShaderFeedback,
+-												MVKShaderModule* shaderModule) {
++												MVKShaderModule* shaderModule,
++												bool unoptimized) {
+ 
+ 	if ( !_mtlLibrary ) { return MVKMTLFunctionNull; }
+ 
++	if (unoptimized) {
++		MVKShaderLibrary* variant = getUnoptimizedVariant();
++		return variant ? variant->getMTLFunction(pSpecializationInfo, pShaderFeedback, shaderModule) : MVKMTLFunctionNull;
++	}
++
+ 	id<MTLLibrary> lib = _mtlLibrary;
+ 
+ 	// If specialization happens on constants mapped to macro, find or compile a library variant
+@@ -199,6 +205,21 @@ void MVKShaderLibrary::decompressMSL(string& msl) {
+ 	addPerformanceInterval(getPerformanceStats().shaderCompilation.mslDecompress, startTime);
+ }
+ 
++// Returns a library of the same source that tells Metal not to optimize it,
++// or nullptr if this library was not compiled from source.
++MVKShaderLibrary* MVKShaderLibrary::getUnoptimizedVariant() {
++	lock_guard<mutex> lock(_unoptimizedVariantLock);
++	if ( !_unoptimizedVariant ) {
++		SPIRVToMSLConversionResult source;
++		decompressMSL(source.msl);
++		if (source.msl.empty()) { return nullptr; }
++		source.msl.insert(0, "#pragma clang optimize off\n");
++		source.resultInfo = _shaderConversionResultInfo;
++		_unoptimizedVariant = new MVKShaderLibrary(_owner, source);
++	}
++	return _unoptimizedVariant;
++}
++
+ MVKShaderLibrary::MVKShaderLibrary(MVKVulkanAPIDeviceObject* owner,
+ 								   const SPIRVToMSLConversionResult& conversionResult) :
+ 	MVKBaseDeviceObject(owner->getDevice()),
+@@ -307,6 +328,7 @@ void MVKShaderLibrary::handleCompilationError(NSError* err, const char* opDesc)
+ 
+ MVKShaderLibrary::~MVKShaderLibrary() {
+ 	[_mtlLibrary release];
++	if (_unoptimizedVariant) { _unoptimizedVariant->destroy(); }
+ 
+ 	for (auto& item: _specializationVariants) {
+ 		delete item.second;
+@@ -396,7 +418,8 @@ MVKShaderLibraryCache::~MVKShaderLibraryCache() {
+ MVKMTLFunction MVKShaderModule::getMTLFunction(SPIRVToMSLConversionConfiguration* pShaderConfig,
+ 											   const VkSpecializationInfo* pSpecializationInfo,
+ 											   MVKPipeline* pipeline,
+-											   VkPipelineCreationFeedback* pShaderFeedback) {
++											   VkPipelineCreationFeedback* pShaderFeedback,
++											   bool unoptimized) {
+ 	MVKShaderLibrary* mvkLib = _directMSLLibrary;
+ 	if ( !mvkLib ) {
+ 		uint64_t startTime = pShaderFeedback ? mvkGetTimestamp() : getPerformanceTimestamp();
+@@ -412,7 +435,7 @@ MVKMTLFunction MVKShaderModule::getMTLFunction(SPIRVToMSLConversionConfiguration
+ 		pShaderConfig->markAllInterfaceVarsAndResourcesUsed();
+ 	}
+ 
+-	return mvkLib ? mvkLib->getMTLFunction(pSpecializationInfo, pShaderFeedback, this) : MVKMTLFunctionNull;
++	return mvkLib ? mvkLib->getMTLFunction(pSpecializationInfo, pShaderFeedback, this, unoptimized) : MVKMTLFunctionNull;
+ }
+ 
+ bool MVKShaderModule::convert(SPIRVToMSLConversionConfiguration* pShaderConfig,

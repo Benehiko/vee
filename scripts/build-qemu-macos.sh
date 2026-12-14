@@ -466,6 +466,8 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # moltenvk-dispatch-indirect-barrier.patch fix dispatches that read the wrong
   # buffers or run too early. moltenvk-dispatch-indirect-limit.patch drops
   # dispatches large enough to hang the GPU.
+  # moltenvk-retry-compute-without-optimizer.patch rescues compute shaders that
+  # crash Metal's compiler.
   MVK_PATCH_APPLIED=""
   for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
@@ -475,7 +477,8 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
                    "$SCRIPT_DIR/patches/moltenvk-indirect-count-before-render-pass.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-rebind-descriptor-sets.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-barrier.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-retry-compute-without-optimizer.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"

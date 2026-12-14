@@ -13,6 +13,13 @@ Robust buffer access (robust_buffer_access2):
   table, a pointer, as if it were one size. Leave buffers reached through
   a descriptor array unchecked until the check can use the size of the
   selected descriptor.
+- The check tracked every variable whose type has a Block decoration. The
+  gl_PerVertex output block has one too, so a vertex shader that writes
+  gl_ClipDistance[i] in a loop compared i with a buffer size that nothing
+  declares ("use of undeclared identifier '_657BufferSize'"). DXVK's
+  fixed-function Direct3D 9 vertex shader does that. Push constants have the
+  decoration as well, and MoltenVK passes no size for them. Track uniform and
+  storage buffers only.
 
 Stage IO:
 - An IO variable that shares its location with others through Component
@@ -40,7 +47,7 @@ Venus creates pipelines asynchronously, so a shader that failed here broke
 the guest's whole Venus context the first time its pipeline was bound.
 
 diff --git a/spirv_msl.cpp b/spirv_msl.cpp
-index 2b291113..7bebda92 100644
+index 2b29111..2354b7a 100644
 --- a/spirv_msl.cpp
 +++ b/spirv_msl.cpp
 @@ -3513,6 +3513,8 @@ bool CompilerMSL::add_component_variable_to_interface_block(StorageClass storage
@@ -115,7 +122,32 @@ index 2b291113..7bebda92 100644
  		if (storage != StorageClassInput && current_function && (current_function->self == ir.default_entry_point) &&
  		    !is_stage_output_builtin_masked(builtin))
  		{
-@@ -21407,16 +21430,22 @@ void CompilerMSL::emit_argument_buffer_aliased_descriptor(const SPIRVariable &al
+@@ -20625,20 +20648,15 @@ bool CompilerMSL::OpCodePreprocessor::handle(Op opcode, const uint32_t *args, ui
+ 		self.register_read(id, ptr, true);
+ 		self.ir.ids[id].set_allow_type_rewrite();
+ 
+-		// For robust buffer access, track uniform/storage buffers that are accessed
+-		// Also track buffers with Block/BufferBlock decoration regardless of storage class
++		// For robust buffer access, track the uniform and storage buffers that are accessed.
++		// A Block decoration alone does not make a buffer: gl_PerVertex and push constants
++		// have one too, and neither has an entry in the buffer size buffer.
+ 		if (self.msl_options.robust_buffer_access2)
+ 		{
+ 			auto *var = self.maybe_get_backing_variable(ptr);
+ 			if (var)
+ 			{
+-				auto &var_type = self.get_variable_data_type(*var);
+-				auto storage = var_type.storage;
+-				bool is_buffer = storage == StorageClassUniform ||
+-				                 storage == StorageClassStorageBuffer ||
+-				                 self.has_decoration(var_type.self, DecorationBlock) ||
+-				                 self.has_decoration(var_type.self, DecorationBufferBlock);
+-				if (is_buffer)
++				if (var->storage == StorageClassUniform || var->storage == StorageClassStorageBuffer)
+ 				{
+ 					self.buffers_requiring_robust_access.insert(var->self);
+ 					// Also add to buffers_requiring_array_length so buffer size is declared
+@@ -21407,16 +21425,22 @@ void CompilerMSL::emit_argument_buffer_aliased_descriptor(const SPIRVariable &al
  		bool needs_post_cast_deref = !is_array(data_type);
  		string ref_type = needs_post_cast_deref ? "&" : join("(&)", type_to_array_glsl(var_type, aliased_var.self));
  
@@ -141,7 +173,7 @@ index 2b291113..7bebda92 100644
  			            ">(", unqualified_name, ");");
  		}
 diff --git a/spirv_msl.hpp b/spirv_msl.hpp
-index 94a23dea..25127c76 100644
+index 94a23de..25127c7 100644
 --- a/spirv_msl.hpp
 +++ b/spirv_msl.hpp
 @@ -1051,6 +1051,9 @@ protected:
