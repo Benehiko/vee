@@ -94,6 +94,86 @@ the controller with macOS instead:
 
 ## Troubleshooting
 
+### A game ignores the controller
+
+Button presses pass through the Mac, the vee bridge, the guest and Proton
+before they reach the game. Check them in that order; the first check that
+fails names the culprit. Leave the game and the bridge running meanwhile.
+
+**1. Does the Mac receive button presses?** Run vee's helper in a terminal on
+the Mac, then press buttons and move the sticks:
+
+```sh
+~/.vee/bin/vee-gamepad-helper
+#   C Controller
+#   S 0 0 0 0 0 0 0 0 0
+#   S 1 0 0 0 0 0 0 0 0     <- A pressed
+```
+
+Each change prints a new `S` line; press Ctrl-C to stop. The result tells you
+where to go next:
+
+- **No `C` line:** macOS does not see the controller. Connect it again.
+- **A `C` line, but no new `S` lines when you press buttons:** macOS sees the
+  controller but receives no input from it. Follow
+  [The Mac sees the controller but gets no input](#the-mac-sees-the-controller-but-gets-no-input).
+- **New `S` lines:** the Mac side works. Go on to step 2.
+
+**2. Does the guest receive them?** Find the virtual controller's event device:
+
+```sh
+vee ssh gamer -- cat /proc/bus/input/devices | grep -A4 'Xbox'
+#   N: Name="Microsoft Xbox Series S|X Controller"
+#   ...
+#   H: Handlers=kbd event5 js1
+```
+
+No output means that no bridge runs: attach the controller as described above.
+Otherwise read that device, here `event5`, for ten seconds while you press
+buttons:
+
+```sh
+vee ssh gamer -- sudo timeout 10 cat /dev/input/event5 | od -An -tx1
+```
+
+Rows of numbers mean that the guest receives the input. If nothing prints,
+restart the bridge.
+
+**3. Does Proton read the controller?** With the game running, list the
+programs that have the device open:
+
+```sh
+vee ssh gamer -- sudo fuser -v /dev/input/event5
+```
+
+`winedevice.exe` in the list means that Proton has opened the controller,
+whichever launcher started the game. Heroic also appears there while it runs,
+which is normal. If `winedevice.exe` is missing, or it is there and
+the game still ignores the controller, restart the game with the controller
+attached.
+
+### The Mac sees the controller but gets no input
+
+An Xbox Series controller on USB can connect to the Mac without ever sending
+its buttons. Everything after it looks healthy: macOS lists the controller, the
+bridge runs, and the game finds an Xbox controller that never moves.
+
+Unplug the controller, hold its Xbox button for about ten seconds to turn it
+off, and plug it in again. Leave the bridge running: it picks the controller up,
+and the guest keeps its virtual controller. If that does not help, try another
+cable or port, or connect over Bluetooth.
+
+To confirm the fault, put the controller down and run this a few times:
+
+```sh
+ioreg -r -c IOHIDDevice -l -w0 | grep -o '"InputReportCount"=[0-9]*'
+```
+
+When we saw this fault, the count rose by two every second with the controller
+untouched. After reconnecting, it stood still.
+
+### Other problems
+
 - **The controller does not appear.** Read `~/.vee/vms/<name>/gamepad.log`. It
   says whether the Mac reported a controller and whether the guest agent started.
 - **The character keeps walking, or a button stays held.** If it goes on after

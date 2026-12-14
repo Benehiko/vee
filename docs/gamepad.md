@@ -81,3 +81,9 @@ joystick, which the logged-in user can read.
 - **Xbox identity only.** A PlayStation or Switch controller also appears as
   an Xbox Series controller inside the guest.
 - **Linux guests only.** Windows guests have no `uinput`.
+
+## Troubleshooting
+
+When a game ignores the controller, follow
+[the controller troubleshooting guide](../site/content/macos-gaming/controllers.md#troubleshooting).
+It checks the Mac, the guest and Proton in turn to find where the input stops.

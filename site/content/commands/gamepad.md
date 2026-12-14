@@ -28,5 +28,5 @@ virtual controller from the guest. The guest needs `python3` and passwordless
 To have vee attach the controller whenever the VM runs, use
 `vee config <vm> --gamepad` instead.
 
-See [Game controllers]({{< relref "controllers" >}}) for setup and
-limitations.
+See [Game controllers]({{< relref "controllers" >}}) for setup,
+[troubleshooting]({{< relref "controllers#troubleshooting" >}}) and limitations.
