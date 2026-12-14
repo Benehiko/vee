@@ -64,14 +64,27 @@ Metal compiles shaders, and runs smoothly once they are cached.
 
 ## Onimusha: Way of the Sword
 
-The game loads its save and plays at 14 to 17 frames per second, but a load can
-still fail or hang the Mac's GPU until you restart the Mac. Save your work on
-the Mac first. Turn MoltenVK's fast math off before you start it:
+On vee 0.12.0 the game plays at 14 to 17 frames per second, and loading a save
+can hang the Mac's GPU until you restart the Mac. Save your work on the Mac
+first. Turn MoltenVK's fast math off before you start the game, as every test
+here did:
 
 ```sh
 vee config gamer --qemu-env MVK_CONFIG_FAST_MATH_ENABLED=0
 vee stop gamer && vee start gamer
 ```
 
+**The next QEMU bundle** adds four MoltenVK patches. In test builds with the same
+changes and extra diagnostics, the game loaded its save in two of three tries,
+averaged about 35 frames per second, and never hung the GPU. The third load did
+not finish. Expect these problems to remain:
+
+- The game freezes while Metal compiles shaders, for up to 6 seconds at a time.
+  Areas you have already visited should run more smoothly.
+- Shadows and lights can flash, water can look black, and some scenery can be
+  missing.
+
+[Why Onimusha hangs the GPU](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#why-onimusha-hangs-the-gpu)
+explains the cause, and
 [Where a game's frame time goes](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#where-a-games-frame-time-goes)
-covers what limits it.
+covers what limits the frame rate.

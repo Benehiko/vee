@@ -109,6 +109,10 @@ vee config mydesk --qemu-env-unset MVK_CONFIG_DEBUG
 | MoltenVK | `scripts/patches/moltenvk-draw-indirect-count.patch` | Implements `vkCmdDrawIndirectCount` and `vkCmdDrawIndexedIndirectCount`, which MoltenVK left empty, and reports `drawIndirectCount`. A compute kernel zeroes the draws past the count before MoltenVK encodes the maximum number of indirect draws. Without it vkd3d-proton drops every D3D12 `ExecuteIndirect` that takes a count buffer, and GPU-driven games render wrong or hang the GPU |
 | MoltenVK | `scripts/patches/moltenvk-depth-clip-enable.patch` | Reports `VK_EXT_depth_clip_enable`, which MoltenVK implements but did not advertise. DXVK 3.2 and later refuses a device without it, so Direct3D 8 to 11 games did not start on stock Proton |
 | MoltenVK | `scripts/patches/moltenvk-compile-as-msl30-first.patch` | Compiles each shader as MSL 3.0 first, and as the version MoltenVK picked (4.0 on macOS 26 and later) only if that fails. Metal took 62 ms instead of 231 ms on average over 120 Direct3D 9 shaders, so a game stalls for less time when it first draws with a new shader. `MVK_CONFIG_COMPILE_AS_MSL30_FIRST=0` turns it off |
+| MoltenVK | `scripts/patches/moltenvk-indirect-count-before-render-pass.patch` | Runs the indirect-count kernels of a render pass in one compute pass before the render pass begins, so the draws no longer end and restart the Metal render pass. On a tile-based GPU each restart stores and reloads every attachment; Onimusha: Way of the Sword restarted its render passes about 470 times a frame without it |
+| MoltenVK | `scripts/patches/moltenvk-rebind-descriptor-sets.patch` | Binds descriptor sets again after one of MoltenVK's own commands, such as `vkCmdFillBuffer`, replaces them. Without it the next dispatch reads that command's buffers |
+| MoltenVK | `scripts/patches/moltenvk-dispatch-indirect-barrier.patch` | Makes `vkCmdDispatchIndirect` wait for a barrier on its arguments. MoltenVK applied the `DRAW_INDIRECT` stage to draws only |
+| MoltenVK | `scripts/patches/moltenvk-dispatch-indirect-limit.patch` | Drops an indirect dispatch of more than 65535 groups in any dimension, and reports that limit. Without it a garbage group count can hang the Mac's GPU |
 
 The QEMU patch is a rebase of Lucas Amaral's series posted to qemu-devel in
 March 2026. Both forks are pinned to the commits UTM ships.
@@ -245,37 +249,55 @@ Ring also crashed at start with ntsync loaded. A missing
 `VKD3D_FEATURE_LEVEL` causes the same crash and may be the real reason, but
 ntsync has not been tested again, so leave the module unloaded.
 
-**Onimusha: Way of the Sword** loads its save and plays at 14 to 17 frames
-per second, with the GPU about 55% busy and no guest thread above 27% of a
-CPU. The limit sits on the host, in the render server:
+**Onimusha: Way of the Sword** plays at 14 to 17 frames per second on vee
+0.12.0. With the four MoltenVK patches listed last in the table above, which no
+release includes yet, it averaged 35 frames per second over a 92-second walk
+through a cave, with the GPU about 62% busy. Shader compiles still freeze it: in
+a 30-second trace the longest freeze lasted 6.3 seconds.
 
-- The ring thread that carries the game's submissions is busy 72% of the
-  time, and 60% of the time it is inside `vkQueueSubmit2`. MoltenVK records
-  Vulkan command buffers as a list and encodes the Metal commands only at
-  submit, on the calling thread, so the ring thread encodes each frame
-  before it reads the guest's next command. Most of that time goes to
-  `MVKCmdDrawIndexedIndirect` preparing draws and adding resources to
-  Metal's residency list.
-- Two more ring threads spend 93% of the time in
-  `vkCreateGraphicsPipelines`, waiting on Metal's shader compiler service.
-  The game keeps creating pipelines long after the load.
+- **Shader compiles.** Two ring threads spend about 90% of their time in
+  `vkCreateGraphicsPipelines`, waiting for Metal's compiler. Venus sends some
+  compiles down the ring that also carries the game's drawing, and those
+  freeze the picture. Metal compiles faster when more threads ask: 64 test
+  pipelines took 9.7 seconds from two threads and 2.7 seconds from eight.
+  `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION` made no difference.
+- **Submission.** The ring thread that carries the game's drawing spends half
+  its time inside `vkQueueSubmit2`, where MoltenVK encodes the Metal commands.
+  Moving that work to another thread with
+  `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0` gained nothing: 34.2 frames per
+  second, against 35.4 without it.
 
-Untested next steps: `--qemu-env MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0`
-moves MoltenVK's encoding to its own dispatch queue, so the ring thread
-returns at once, and a persistent pipeline cache would spare the shader
-compiles on later runs.
+### Why Onimusha hangs the GPU
 
-Onimusha needs MoltenVK's fast math off, or its load hangs the GPU in one
-compute encoder:
+Onimusha draws small scenery, foliage and some shadows with compute shaders, and
+another shader works out how many groups each of those dispatches needs. For half
+of its 512 entries, that shader computes a buffer index just past 2^30 and relies
+on the byte offset wrapping at 32 bits. SPIRV-Cross indexes a 64-bit pointer in
+Metal, so the shader reads 4 GB past the right address. It finds one of two
+things:
+
+- **Zero,** where no memory is mapped. The game draws nothing for that entry, so
+  scenery and shadows can be missing.
+- **Garbage,** where other data is mapped. One dispatch asked for 2,943,766,798
+  groups; normal ones stay near 13,000. Dispatches that large are the likely
+  cause of the hangs.
+
+`moltenvk-dispatch-indirect-limit.patch` drops the garbage dispatches, which
+guards the GPU but does not bring the missing objects back. Wrapping the index in
+SPIRV-Cross corrected all 256 wrong entries in a test that runs the game's own
+shader. That change is not in vee: it makes Metal compile the game's shaders
+again, and the one save load tried with it had not finished after 17 minutes.
+
+Any patch that changes the generated Metal code must also change MoltenVK's
+`pipelineCacheUUID`. MoltenVK derives it from its Git commit, which vee's patches
+leave alone, so a game would keep the old code in its own cache.
+
+Turning MoltenVK's fast math off does not prevent the hang, but every measurement
+above ran with it off:
 
 ```sh
 vee config mydesk --qemu-env MVK_CONFIG_FAST_MATH_ENABLED=0
 ```
-
-Even then a load can fail: Metal times out a command buffer after it warns
-that a shader exceeded the compiled variants footprint limit, or the game
-stalls with the GPU idle while its threads wait on one Windows critical
-section. The cause of both is open.
 
 To find the limit in another game, compare three views at once:
 

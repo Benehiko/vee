@@ -459,12 +459,23 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # implements vkCmdDraw*IndirectCount, which MoltenVK left empty.
   # moltenvk-depth-clip-enable.patch reports an extension that DXVK requires.
   # moltenvk-compile-as-msl30-first.patch shortens shader compiles.
+  #
+  # moltenvk-indirect-count-before-render-pass.patch clamps indirect-count draws
+  # before their render pass, so they need not restart it.
+  # moltenvk-rebind-descriptor-sets.patch and
+  # moltenvk-dispatch-indirect-barrier.patch fix dispatches that read the wrong
+  # buffers or run too early. moltenvk-dispatch-indirect-limit.patch drops
+  # dispatches large enough to hang the GPU.
   MVK_PATCH_APPLIED=""
   for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-draw-indirect-count.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-depth-clip-enable.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-compile-as-msl30-first.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-compile-as-msl30-first.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-indirect-count-before-render-pass.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-rebind-descriptor-sets.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-barrier.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
