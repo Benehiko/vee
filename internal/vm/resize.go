@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -32,8 +33,7 @@ type ResizeResult struct {
 //
 // Growing only changes the virtual disk size. The guest still has to grow
 // its partition and filesystem into the new space; the returned GuestHint
-// says how for the guest OS vee knows about (cloud-init Linux does it
-// automatically on the next boot).
+// says how for the guest OS vee knows about.
 func (m *Manager) ResizeBootDisk(ctx context.Context, name, spec string) (*ResizeResult, error) {
 	state, err := m.loadState(name)
 	if err != nil {
@@ -160,6 +160,9 @@ func imageVirtualSize(ctx context.Context, qemuImg, path string) (string, int64,
 	//nolint:gosec // qemu-img resolved from vee-managed locations; path is a VM-owned disk image
 	out, err := exec.CommandContext(ctx, qemuImg, "info", "--output=json", path).Output()
 	if err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			return "", 0, fmt.Errorf("qemu-img info %s: %w: %s", path, err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
 		return "", 0, fmt.Errorf("qemu-img info %s: %w", path, err)
 	}
 	var info struct {
@@ -246,9 +249,17 @@ delete partition override.`
 	case cfg.MacOS != nil:
 		return `Inside macOS, grow the APFS container into the new space:
   diskutil apfs resizeContainer disk0s2 0`
-	case cfg.CloudInit != nil:
-		return "cloud-init grows the root filesystem into the new space automatically on the next boot."
 	default:
-		return "Grow the partition and filesystem inside the guest to claim the new space (e.g. growpart + resize2fs)."
+		return "Inside the guest, grow the root partition and its filesystem into the new space:\n" + linuxGrowSteps
 	}
 }
+
+// linuxGrowSteps grows a Linux root filesystem by hand. cloud-init does not do
+// it: vee detaches the seed after the first boot, and cloud-init stays off
+// without one. The partition number differs between distros, so the first step
+// finds it.
+const linuxGrowSteps = `  findmnt -no SOURCE,FSTYPE /          # root partition, e.g. /dev/vda3 btrfs
+  sudo growpart /dev/vda 3             # disk and partition number from above
+  sudo btrfs filesystem resize max /   # btrfs
+  sudo resize2fs /dev/vda3             # ext4
+  sudo xfs_growfs /                    # xfs`

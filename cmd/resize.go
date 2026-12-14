@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -33,8 +34,8 @@ the VM stopped after the resize.
 
 Growing the image only adds unpartitioned space; the guest claims it itself:
 
-  - Linux guests built by vee (cloud-init): automatic on the next boot —
-    cloud-init's growpart expands the root filesystem.
+  - Linux guests: growpart, then the filesystem's own resize command; vee
+    prints the steps after the resize.
   - Windows guests: extend C: in Disk Management, or
     powershell "Resize-Partition -DriveLetter C -Size (Get-PartitionSupportedSize -DriveLetter C).SizeMax"
   - macOS guests: diskutil apfs resizeContainer disk0s2 0
@@ -70,15 +71,18 @@ Examples:
 			}
 		}
 
-		res, err := mgr.ResizeBootDisk(cmd.Context(), name, size)
-		if err != nil {
-			return err
+		res, resizeErr := mgr.ResizeBootDisk(cmd.Context(), name, size)
+		if resizeErr == nil {
+			fmt.Printf("Resized boot disk: %s → %s\n  %s\n\n%s\n", res.OldSize, res.NewSize, res.Path, res.GuestHint)
 		}
-		fmt.Printf("Resized boot disk: %s → %s\n  %s\n\n%s\n", res.OldSize, res.NewSize, res.Path, res.GuestHint)
 
-		// Restart only if the VM was running before, and the caller didn't opt out.
+		// Restart only if the VM was running before, and the caller didn't opt
+		// out. A failed resize leaves the disk usable, so it restarts too.
 		if !wasRunning || resizeNoStart {
-			return nil
+			return resizeErr
+		}
+		if resizeErr != nil {
+			fmt.Printf("Resize failed: %v\n", resizeErr)
 		}
 
 		restart := resizeYes
@@ -86,14 +90,14 @@ Examples:
 			restart = confirm(fmt.Sprintf("Start %s again?", name), true)
 		}
 		if !restart {
-			return nil
+			return resizeErr
 		}
 
 		fmt.Printf("Starting %s…\n", name)
 		if err := mgr.Start(cmd.Context(), name, false); err != nil {
-			return fmt.Errorf("start VM: %w", err)
+			return errors.Join(resizeErr, fmt.Errorf("start VM: %w", err))
 		}
-		return nil
+		return resizeErr
 	},
 }
 
