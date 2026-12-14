@@ -1,0 +1,160 @@
+MoltenVK (utmapp fork): drop an indirect dispatch whose group count
+exceeds the device limit.
+
+Vulkan leaves such a dispatch undefined. On Metal it runs, and billions
+of groups occupy the GPU for minutes or until the Mac restarts. Onimusha:
+Way of the Sword does this when its shaders read their group counts from
+the wrong address: 2,943,766,798 groups, against a normal maximum near
+13,000.
+
+A compute kernel copies the group counts before each
+vkCmdDispatchIndirect and zeroes them if any exceeds the limit. MoltenVK
+reported the limit as 2^32 - 1; report 65535, the minimum that Vulkan
+allows and the most that Direct3D permits.
+
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDispatch.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDispatch.mm
+@@ -68,10 +68,27 @@
+ 	return VK_SUCCESS;
+ }
+ 
++// Copies the group counts to a temporary buffer, zeroed if one exceeds the limit that the device reports.
++// Vulkan leaves such a dispatch undefined, and on Metal it can occupy the GPU until the Mac restarts.
++static const MVKMTLBufferAllocation* mvkLimitIndirectDispatch(MVKCommandEncoder* cmdEncoder, id<MTLBuffer> mtlBuff, VkDeviceSize offset) {
++	auto* tempBuff = cmdEncoder->getTempMTLBuffer(sizeof(MTLDispatchThreadgroupsIndirectArguments), true);
++	uint32_t maxCount = kMVKMaxComputeWorkGroupCount;
++	id<MTLComputeCommandEncoder> mtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDispatch);
++	MVKMetalComputeCommandEncoderState& state = cmdEncoder->getMtlCompute();
++	state.bindPipeline(mtlEncoder, cmdEncoder->getCommandEncodingPool()->getCmdDispatchIndirectLimitMTLComputePipelineState());
++	state.bindBuffer(mtlEncoder, mtlBuff, offset, 0);
++	state.bindBuffer(mtlEncoder, tempBuff->_mtlBuffer, tempBuff->_offset, 1);
++	state.bindStructBytes(mtlEncoder, &maxCount, 2);
++	[mtlEncoder dispatchThreadgroups: MTLSizeMake(1, 1, 1) threadsPerThreadgroup: MTLSizeMake(1, 1, 1)];
++	return tempBuff;
++}
++
+ void MVKCmdDispatchIndirect::encode(MVKCommandEncoder* cmdEncoder) {
++	// This binds its own pipeline and buffers, so it must run before the dispatch state is finalized.
++	auto* counts = mvkLimitIndirectDispatch(cmdEncoder, _mtlIndirectBuffer, _mtlIndirectBufferOffset);
+     cmdEncoder->finalizeDispatchState();	// Ensure all updated state has been submitted to Metal
+-    [cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDispatch) dispatchThreadgroupsWithIndirectBuffer: _mtlIndirectBuffer
+-																				indirectBufferOffset: _mtlIndirectBufferOffset
++    [cmdEncoder->getMTLComputeEncoder(kMVKCommandUseDispatch) dispatchThreadgroupsWithIndirectBuffer: counts->_mtlBuffer
++																				indirectBufferOffset: counts->_offset
+ 																			   threadsPerThreadgroup: cmdEncoder->getComputePipeline()->getThreadgroupSize()];
+ }
+ 
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
+@@ -124,6 +124,9 @@
+ 	/** Returns a MTLComputePipelineState for applying the count of a vkCmdDraw*IndirectCount. */
+ 	id<MTLComputePipelineState> getCmdDrawIndirectCountClampMTLComputePipelineState();
+ 
++	/** Returns a MTLComputePipelineState that drops an indirect dispatch whose group count exceeds the device limit. */
++	id<MTLComputePipelineState> getCmdDispatchIndirectLimitMTLComputePipelineState();
++
+ 	/** Returns a MTLComputePipelineState for converting an indirect buffer for use in a tessellated draw. */
+ 	id<MTLComputePipelineState> getCmdDrawIndirectTessConvertBuffersMTLComputePipelineState(bool indexed);
+ 
+@@ -175,6 +178,7 @@
+ 	id<MTLComputePipelineState> _mtlResolveColorImageComputePipelineState[kColorImageCount] = {nil, nil, nil, nil, nil, nil};
+ 	id<MTLComputePipelineState> _mtlDrawIndirectConvertBuffersComputePipelineState[2] = {nil, nil};
+ 	id<MTLComputePipelineState> _mtlDrawIndirectCountClampComputePipelineState = nil;
++	id<MTLComputePipelineState> _mtlDispatchIndirectLimitComputePipelineState = nil;
+ 	id<MTLComputePipelineState> _mtlDrawIndirectTessConvertBuffersComputePipelineState[2] = {nil, nil};
+ 	id<MTLComputePipelineState> _mtlDrawIndexedCopyIndexBufferComputePipelineState[2] = {nil, nil};
+ 	id<MTLComputePipelineState> _mtlCopyQueryPoolResultsComputePipelineState = nil;
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+@@ -145,6 +145,10 @@
+ 	MVK_ENC_REZ_ACCESS(_mtlDrawIndirectConvertBuffersComputePipelineState[indexed ? 1 : 0], newCmdDrawIndirectConvertBuffersMTLComputePipelineState(indexed, _commandPool));
+ }
+ 
++id<MTLComputePipelineState> MVKCommandEncodingPool::getCmdDispatchIndirectLimitMTLComputePipelineState() {
++	MVK_ENC_REZ_ACCESS(_mtlDispatchIndirectLimitComputePipelineState, newCmdDispatchIndirectLimitMTLComputePipelineState(_commandPool));
++}
++
+ id<MTLComputePipelineState> MVKCommandEncodingPool::getCmdDrawIndirectCountClampMTLComputePipelineState() {
+ 	MVK_ENC_REZ_ACCESS(_mtlDrawIndirectCountClampComputePipelineState, newCmdDrawIndirectCountClampMTLComputePipelineState(_commandPool));
+ }
+@@ -240,6 +244,9 @@
+ 
+     [_mtlDrawIndirectCountClampComputePipelineState release];
+     _mtlDrawIndirectCountClampComputePipelineState = nil;
++
++    [_mtlDispatchIndirectLimitComputePipelineState release];
++    _mtlDispatchIndirectLimitComputePipelineState = nil;
+ 
+     [_mtlDrawIndirectConvertBuffersComputePipelineState[0] release];
+     [_mtlDrawIndirectConvertBuffersComputePipelineState[1] release];
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandPipelineStateFactoryShaderSource.h
+@@ -286,6 +286,17 @@
+ // For vkCmdDraw*IndirectCount: copy each draw's arguments into a tightly packed buffer and
+ // zero the draws at or past the count, so that encoding maxDrawCount indirect draws draws
+ // exactly count of them. Source entries past the count are never read.
++// Copies the group counts of an indirect dispatch, or zeroes them all if one exceeds the device limit.
++kernel void cmdDispatchIndirectLimit(const device uint32_t* srcCounts [[buffer(0)]],
++                                     device uint32_t* destCounts [[buffer(1)]],
++                                     constant uint32_t& maxCount [[buffer(2)]]) {
++	uint3 counts = uint3(srcCounts[0], srcCounts[1], srcCounts[2]);
++	if (any(counts > uint3(maxCount))) { counts = uint3(0); }
++	destCounts[0] = counts.x;
++	destCounts[1] = counts.y;
++	destCounts[2] = counts.z;
++}
++
+ kernel void cmdDrawIndirectCountClamp(const device char* srcBuff [[buffer(0)]],
+                                       device uint32_t* destBuff [[buffer(1)]],
+                                       const device uint32_t* countBuff [[buffer(2)]],
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.h
+@@ -359,6 +359,9 @@
+ 	/** Returns a new MTLComputePipelineState for applying the count of a vkCmdDraw*IndirectCount. */
+ 	id<MTLComputePipelineState> newCmdDrawIndirectCountClampMTLComputePipelineState(MVKVulkanAPIDeviceObject* owner);
+ 
++	/** Returns a new MTLComputePipelineState that drops an indirect dispatch whose group count exceeds the device limit. */
++	id<MTLComputePipelineState> newCmdDispatchIndirectLimitMTLComputePipelineState(MVKVulkanAPIDeviceObject* owner);
++
+ 	/** Returns a new MTLComputePipelineState for converting an indirect buffer for use in a tessellated draw. */
+ 	id<MTLComputePipelineState> newCmdDrawIndirectTessConvertBuffersMTLComputePipelineState(bool indexed,
+ 																							MVKVulkanAPIDeviceObject* owner);
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandResourceFactory.mm
+@@ -552,6 +552,10 @@
+ 	return newMTLComputePipelineState(funcName, owner);
+ }
+ 
++id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdDispatchIndirectLimitMTLComputePipelineState(MVKVulkanAPIDeviceObject* owner) {
++	return newMTLComputePipelineState("cmdDispatchIndirectLimit", owner);
++}
++
+ id<MTLComputePipelineState> MVKCommandResourceFactory::newCmdDrawIndirectCountClampMTLComputePipelineState(MVKVulkanAPIDeviceObject* owner) {
+ 	return newMTLComputePipelineState("cmdDrawIndirectCountClamp", owner);
+ }
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -86,6 +86,8 @@
+ static constexpr uint32_t   kMVKMaxColorAttachmentCount = 8;
+ static constexpr uint32_t   kMVKMaxViewportScissorCount = 16;
+ static constexpr uint32_t   kMVKMaxDescriptorSetCount = SPIRV_CROSS_NAMESPACE::kMaxArgumentBuffers;
++/** The most threadgroups a dispatch may have in each dimension: the Vulkan minimum, and the Direct3D limit. */
++static constexpr uint32_t   kMVKMaxComputeWorkGroupCount = 65535;
+ static constexpr uint32_t   kMVKMaxTextureCount = 128; // Maximum value across all GPUs in Metal feature set tables
+ static constexpr uint32_t   kMVKMaxBufferCount = 31;
+ static constexpr uint32_t   kMVKMaxSamplerCount = 16;
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -3101,9 +3101,9 @@
+ 	_properties.limits.maxSamplerAllocationCount = getMaxSamplerCount();
+     _properties.limits.maxBoundDescriptorSets = kMVKMaxDescriptorSetCount;
+ 
+-    _properties.limits.maxComputeWorkGroupCount[0] = kMVKUndefinedLargeUInt32;
+-    _properties.limits.maxComputeWorkGroupCount[1] = kMVKUndefinedLargeUInt32;
+-    _properties.limits.maxComputeWorkGroupCount[2] = kMVKUndefinedLargeUInt32;
++    _properties.limits.maxComputeWorkGroupCount[0] = kMVKMaxComputeWorkGroupCount;
++    _properties.limits.maxComputeWorkGroupCount[1] = kMVKMaxComputeWorkGroupCount;
++    _properties.limits.maxComputeWorkGroupCount[2] = kMVKMaxComputeWorkGroupCount;
+ 
+     _properties.limits.maxDrawIndexedIndexValue = numeric_limits<uint32_t>::max();
+     _properties.limits.maxDrawIndirectCount = kMVKUndefinedLargeUInt32;

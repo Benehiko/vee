@@ -1,0 +1,23 @@
+MoltenVK (utmapp fork): make indirect dispatches wait for a barrier on
+their arguments.
+
+VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT covers the arguments of
+vkCmdDispatchIndirect as well as those of indirect draws. MoltenVK mapped
+the stage to vertex work only, so a compute encoder did not wait for the
+work that writes a dispatch's group counts. Map it to compute too.
+
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -95,7 +95,9 @@
+ 							VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT))
+ 		result |= 1 << kMVKBarrierStageFragment;
+ 
+-	if (mvkIsAnyFlagEnabled(flags, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT |
++	// The DRAW_INDIRECT stage also covers the arguments of vkCmdDispatchIndirect, which a compute encoder reads.
++	if (mvkIsAnyFlagEnabled(flags, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
++							VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT |
+ 							VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT))
+ 		result |= 1 << kMVKBarrierStageCompute;
+ 
+File a/MoltenVK/include/vk_video is a unknown type while file b/MoltenVK/include/vk_video is a unknown type
+File a/MoltenVK/include/vulkan is a unknown type while file b/MoltenVK/include/vulkan is a unknown type
