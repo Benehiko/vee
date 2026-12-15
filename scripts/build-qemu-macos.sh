@@ -466,6 +466,8 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # moltenvk-dispatch-indirect-barrier.patch fix dispatches that read the wrong
   # buffers or run too early. moltenvk-dispatch-indirect-limit.patch drops
   # dispatches large enough to hang the GPU.
+  # moltenvk-retry-compute-without-optimizer.patch rescues compute shaders that
+  # crash Metal's compiler.
   MVK_PATCH_APPLIED=""
   for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
@@ -475,7 +477,8 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
                    "$SCRIPT_DIR/patches/moltenvk-indirect-count-before-render-pass.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-rebind-descriptor-sets.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-barrier.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-retry-compute-without-optimizer.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
@@ -491,11 +494,14 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # the copy-object patch fixes "*arr[i] = x" for stores through a copied
   # access-chain pointer. The color-depth patch keeps the colors of textures that
   # DXVK's Direct3D 9 shaders sample both plainly and with a depth comparison.
+  # The workgroup patch declares gl_WorkGroupSize for the loop that zeroes
+  # shared memory in DXVK's Direct3D 11 compute shaders.
   SPVC_PATCH=""
   for p in "$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-int64-atomic-min-max.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-copy-object-access-chain.patch" \
-           "$SCRIPT_DIR/patches/spirv-cross-msl-color-depth-images.patch"; do
+           "$SCRIPT_DIR/patches/spirv-cross-msl-color-depth-images.patch" \
+           "$SCRIPT_DIR/patches/spirv-cross-msl-workgroup-zero-init.patch"; do
     if [[ -f "$p" ]]; then SPVC_PATCH="${SPVC_PATCH:+$SPVC_PATCH }$p"; fi
   done
   SPVC_ROOT=""

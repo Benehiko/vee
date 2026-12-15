@@ -1,0 +1,21 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): declare gl_WorkGroupSize
+when a compute shader zero-initializes threadgroup arrays or structs.
+
+The zero-fill loop steps by gl_WorkGroupSize, but SPIRV-Cross only declares
+that builtin for subgroup emulation. DXVK asks for zeroed shared memory in
+Direct3D 11 compute shaders, so Metal rejected them ("use of undeclared
+identifier 'gl_WorkGroupSize'") and Control in Direct3D 11 mode lost its
+Vulkan device right after the main menu.
+
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -356,7 +356,8 @@
+ 	bool need_local_invocation_index =
+ 		(msl_options.emulate_subgroups && active_input_builtins.get(BuiltInSubgroupId)) || is_mesh_shader() ||
+ 		needs_workgroup_zero_init || needs_local_invocation_index;
+-	bool need_workgroup_size = msl_options.emulate_subgroups && active_input_builtins.get(BuiltInNumSubgroups);
++	bool need_workgroup_size =
++	    (msl_options.emulate_subgroups && active_input_builtins.get(BuiltInNumSubgroups)) || needs_workgroup_zero_init;
+ 	bool force_frag_depth_passthrough =
+ 	    get_execution_model() == ExecutionModelFragment && !uses_explicit_early_fragment_test() && need_subpass_input &&
+ 	    msl_options.enable_frag_depth_builtin && msl_options.input_attachment_is_ds_attachment;
