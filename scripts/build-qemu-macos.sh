@@ -468,6 +468,10 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # dispatches large enough to hang the GPU.
   # moltenvk-retry-compute-without-optimizer.patch rescues compute shaders that
   # crash Metal's compiler.
+  # moltenvk-pipeline-cache-format.patch serializes the shader options that
+  # these patches add, so cached shaders match again, and tags the cache with a
+  # vee format number. moltenvk-draw-index.patch passes gl_DrawID to vertex
+  # shaders; it needs spirv-cross-msl-draw-index.patch below.
   MVK_PATCH_APPLIED=""
   for MVK_PATCH in "$SCRIPT_DIR/patches/moltenvk-utm-deferred-release.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-int64-atomic-min-max.patch" \
@@ -478,7 +482,9 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
                    "$SCRIPT_DIR/patches/moltenvk-rebind-descriptor-sets.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-barrier.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-retry-compute-without-optimizer.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-retry-compute-without-optimizer.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-pipeline-cache-format.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-draw-index.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
@@ -498,13 +504,15 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
   # shared memory in DXVK's Direct3D 11 compute shaders.
   # The single-exit-loops patch adds the option that MoltenVK's optimizer-off
   # retry uses, because Metal loses threads that break out of a loop there.
+  # The draw-index patch reads gl_DrawID from a buffer that MoltenVK binds.
   SPVC_PATCH=""
   for p in "$SCRIPT_DIR/patches/spirv-cross-utm-msl-robust-access.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-int64-atomic-min-max.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-copy-object-access-chain.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-color-depth-images.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-workgroup-zero-init.patch" \
-           "$SCRIPT_DIR/patches/spirv-cross-msl-single-exit-loops.patch"; do
+           "$SCRIPT_DIR/patches/spirv-cross-msl-single-exit-loops.patch" \
+           "$SCRIPT_DIR/patches/spirv-cross-msl-draw-index.patch"; do
     if [[ -f "$p" ]]; then SPVC_PATCH="${SPVC_PATCH:+$SPVC_PATCH }$p"; fi
   done
   SPVC_ROOT=""

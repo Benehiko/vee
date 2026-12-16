@@ -1,0 +1,50 @@
+MoltenVK (utmapp fork): serialize the shader options that vee patches add,
+and tag pipeline caches with a vee format number.
+
+The pipeline cache stores each shader's conversion options and reuses a
+shader only when they match the options of the pipeline being built. The
+archive skipped add_texture_buffer_offsets and bitwise_not_causes_ice (the
+fork's own options) and supports_64bit_atomic_min_max and single_exit_loops
+(vee's). A shader read back from a cache got false for each, so on a GPU
+that sets any of them no cached shader ever matched, and every cache grew
+by a copy of each shader per run. MoltenVK also logged "[MVK-BUILD-ERROR]
+Cereal serialization Archive ... is not completely defined" at startup.
+
+A cache written before this change has a different layout under the same
+pipelineCacheUUID, which comes from the MoltenVK revision that the patches
+leave alone. Fold a vee format number into the UUID so that MoltenVK ignores
+such a cache, and bump it whenever a patch changes the serialized data.
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index d9284674..d4138b1b 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -3283,6 +3283,11 @@ void MVKPhysicalDevice::initPipelineCacheUUID() {
+ 	// This is captured either as the MoltenVK Git revision, or if that's not available, as the MoltenVK version.
+ 	uint32_t mvkRev = getMoltenVKGitRevision();
+ 	if ( !mvkRev ) { mvkRev = MVK_VERSION; }
++	// vee patches change what a pipeline cache holds without changing the revision.
++	// Fold in a format number so that caches written by another vee build are rejected.
++	// Bump it whenever a patch changes the serialized data.
++	static constexpr uint32_t kVeePipelineCacheFormat = 1;	// 1: vee options serialized
++	mvkRev ^= kVeePipelineCacheFormat;
+ 	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(mvkRev);
+ 	uuidComponentOffset += sizeof(mvkRev);
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 386f4188..57e4a3af 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -3320,7 +3320,11 @@ namespace SPIRV_CROSS_NAMESPACE {
+ 				opt.robust_buffer_access2,
+ 				opt.robust_image_access2,
+ 				opt.for_mesh_pipeline,
+-				opt.input_primitive_type);
++				opt.input_primitive_type,
++				opt.add_texture_buffer_offsets,
++				opt.bitwise_not_causes_ice,
++				opt.supports_64bit_atomic_min_max,
++				opt.single_exit_loops);
+ 	}
+ 
+ 	template<class Archive>
