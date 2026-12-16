@@ -1,0 +1,158 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): add an MSL option,
+single_exit_loops, that leaves every loop through one check at its top.
+
+Without its optimizer, Metal's compiler can lose the threads that leave a
+loop through a break in the middle of its body: they skip all code after
+the enclosing construct, and the GPU reports no error. MoltenVK compiles a
+compute shader that way only after Metal's optimizer crashed on it. In
+Control's Direct3D 11 light-culling shader a six-plane test loop breaks
+early, so when every light sat in one tree leaf, no cluster got the end
+marker of its light list, and rooms rendered dark.
+
+With the option, every loop comes out as "for (;;)". A break that would
+leave from the middle sets "_<id>_exit" and continues instead, and a check
+at the top of the loop breaks. Breaks out of a switch keep their ladder.
+
+--- a/spirv_common.hpp
++++ b/spirv_common.hpp
+@@ -957,6 +957,9 @@
+ 	// Do we need a ladder variable to defer breaking out of a loop construct after a switch block?
+ 	bool need_ladder_break = false;
+ 
++	// Does a break in the middle of this loop set a flag that the top of the loop checks?
++	bool need_exit_flag = false;
++
+ 	// If marked, we have explicitly handled Phi from this block, so skip any flushes related to that on a branch.
+ 	// Used to handle an edge case with switch and case-label fallthrough where fall-through writes to Phi.
+ 	BlockID ignore_phi_from_block = 0;
+--- a/spirv_glsl.hpp
++++ b/spirv_glsl.hpp
+@@ -618,6 +618,7 @@
+ 		std::string demote_literal = "demote";
+ 		std::string null_pointer_literal = "";
+ 		bool float_literal_suffix = false;
++		bool single_exit_loops = false;
+ 		bool double_literal_suffix = true;
+ 		bool uint32_t_literal_suffix = true;
+ 		bool long_long_literal_suffix = false;
+--- a/spirv_glsl.cpp
++++ b/spirv_glsl.cpp
+@@ -17720,6 +17720,7 @@
+ 		// Only sensible solution is to make a ladder variable, which we declare at the top of the switch block,
+ 		// write to the ladder here, and defer the break.
+ 		// The loop we're breaking out of must dominate the switch block, or there is no ladder breaking case.
++		bool laddered = false;
+ 		if (is_loop_break(to))
+ 		{
+ 			for (size_t n = current_emitting_switch_stack.size(); n; n--)
+@@ -17737,12 +17738,30 @@
+ 					}
+ 
+ 					statement("_", current_emitting_switch->self, "_ladder_break = true;");
++					laddered = true;
+ 				}
+ 				else
+ 					break;
+ 			}
+ 		}
+-		statement("break;");
++
++		// With single_exit_loops, leave the loop only through the check at its top.
++		auto &from_block = get<SPIRBlock>(from);
++		if (backend.single_exit_loops && !laddered && is_loop_break(to) &&
++		    from_block.loop_dominator != BlockID(SPIRBlock::NoDominator) &&
++		    get<SPIRBlock>(from_block.loop_dominator).merge_block == to)
++		{
++			auto &header = get<SPIRBlock>(from_block.loop_dominator);
++			if (!header.need_exit_flag)
++			{
++				force_recompile();
++				header.need_exit_flag = true;
++			}
++			statement("_", header.self, "_exit = true;");
++			statement("continue;");
++		}
++		else
++			statement("break;");
+ 	}
+ 	else if (to_is_continue || from == to)
+ 	{
+@@ -18302,7 +18321,7 @@
+ 	// The loop header goes straight into the continue block.
+ 	// However, don't attempt this on ESSL 1.0, because if a loop variable is used in a continue block,
+ 	// it *MUST* be used in the continue block. This loop method will not work.
+-	if (!is_legacy_es() && block_is_loop_candidate(block, SPIRBlock::MergeToSelectContinueForLoop))
++	if (!backend.single_exit_loops && !is_legacy_es() && block_is_loop_candidate(block, SPIRBlock::MergeToSelectContinueForLoop))
+ 	{
+ 		flush_undeclared_variables(block);
+ 		if (attempt_emit_loop_header(block, SPIRBlock::MergeToSelectContinueForLoop))
+@@ -18317,7 +18336,7 @@
+ 		}
+ 	}
+ 	// This is the older loop behavior in glslang which branches to loop body directly from the loop header.
+-	else if (block_is_loop_candidate(block, SPIRBlock::MergeToSelectForLoop))
++	else if (!backend.single_exit_loops && block_is_loop_candidate(block, SPIRBlock::MergeToSelectForLoop))
+ 	{
+ 		flush_undeclared_variables(block);
+ 		if (attempt_emit_loop_header(block, SPIRBlock::MergeToSelectForLoop))
+@@ -18333,7 +18352,7 @@
+ 	}
+ 	// This is the newer loop behavior in glslang which branches from Loop header directly to
+ 	// a new block, which in turn has a OpBranchSelection without a selection merge.
+-	else if (block_is_loop_candidate(block, SPIRBlock::MergeToDirectForLoop))
++	else if (!backend.single_exit_loops && block_is_loop_candidate(block, SPIRBlock::MergeToDirectForLoop))
+ 	{
+ 		flush_undeclared_variables(block);
+ 		if (attempt_emit_loop_header(block, SPIRBlock::MergeToDirectForLoop))
+@@ -18342,7 +18361,7 @@
+ 			emitted_loop_header_variables = true;
+ 		}
+ 	}
+-	else if (continue_type == SPIRBlock::DoWhileLoop)
++	else if (!backend.single_exit_loops && continue_type == SPIRBlock::DoWhileLoop)
+ 	{
+ 		flush_undeclared_variables(block);
+ 		emit_while_loop_initializers(block);
+@@ -18373,8 +18392,17 @@
+ 		// so force-declare temporaries here.
+ 		emit_hoisted_temporaries(block.potential_declare_temporary);
+ 		emit_block_hints(block);
++		if (block.need_exit_flag)
++			statement("bool _", block.self, "_exit = false;");
+ 		statement("for (;;)");
+ 		begin_scope();
++		if (block.need_exit_flag)
++		{
++			statement("if (_", block.self, "_exit)");
++			begin_scope();
++			statement("break;");
++			end_scope();
++		}
+ 
+ 		emit_block_instructions(block);
+ 	}
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -396,6 +396,12 @@
+ 		// When true, translate 64-bit OpAtomicUMax and OpAtomicUMin on buffers whose result the
+ 		// shader never reads. Every other 64-bit atomic still throws.
+ 		bool supports_64bit_atomic_min_max = false;
++
++		// Metal's compiler crashes on some compute shaders, and without its optimizer it can lose
++		// the threads that leave a loop through a break in the middle of the body: they skip all
++		// code after the enclosing loop. When true, every loop is emitted as for (;;), and such a
++		// break sets a flag and continues, so the loop is left only by a check at its top.
++		bool single_exit_loops = false;
+ 
+ 		// Specifies whether the iOS target version supports the [[base_vertex]] and [[base_instance]] attributes.
+ 		bool ios_support_base_vertex_instance = false;
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -2380,6 +2380,7 @@
+ 	options.version = 450;
+ 	backend.null_pointer_literal = "nullptr";
+ 	backend.float_literal_suffix = false;
++	backend.single_exit_loops = msl_options.single_exit_loops;
+ 	backend.uint32_t_literal_suffix = true;
+ 	backend.int16_t_literal_suffix = "";
+ 	backend.uint16_t_literal_suffix = "";
