@@ -12,6 +12,14 @@ When a compute pipeline fails, compile its source once more with "#pragma clang
 optimize off" and log a warning if that works. Such code can run many times
 slower (17 times in one synthetic kernel), so no other pipeline uses it.
 
+Without the optimizer, Metal can lose the threads that leave a loop through a
+break in the middle of its body: they skip the rest of the shader without an
+error. Control's Direct3D 11 light-culling shader lost the end markers of its
+light lists that way, and rooms rendered dark. So the retry converts the SPIR-V
+again with SPIRV-Cross's single_exit_loops option (spirv-cross-msl-single-
+exit-loops.patch), which routes every such break through a check at the top of
+its loop.
+
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
 index bb0f8b3..620ca07 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
@@ -88,7 +96,7 @@ index 05a33d5..47ee0a8 100644
 +}
 +
  // Returns a MTLFunction to use when creating the MTLComputePipelineState.
-+// With unoptimized set, returns the function of an earlier call again, compiled with Metal's optimizer off.
++// With unoptimized set, converts the shader again with single-exit loops and compiles it with Metal's optimizer off.
  MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateInfo* pCreateInfo,
 -												  VkPipelineCreationFeedback* pStageFB) {
 +												  VkPipelineCreationFeedback* pStageFB,
@@ -102,9 +110,11 @@ index 05a33d5..47ee0a8 100644
  
  	warnIfUnsupportedRobustnessEnabled(this, pSS);
  
-@@ -2918,7 +2937,8 @@ MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateI
+@@ -2918,7 +2937,10 @@ MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateI
  	shaderConfig.options.mslOptions.indirect_params_buffer_index = _stageResources.implicitBuffers.ids[MVKImplicitBuffer::DispatchBase];
  	shaderConfig.options.mslOptions.replace_recursive_inputs = mvkOSVersionIsAtLeast(14.0, 17.0, 1.0);
++	// Without its optimizer, Metal can lose threads that leave a loop through a break in its middle.
++	shaderConfig.options.mslOptions.single_exit_loops = unoptimized;
  
 -    MVKMTLFunction func = _module->getMTLFunction(&shaderConfig, pSS->pSpecializationInfo, this, pStageFB);
 +    MVKMTLFunction func = _module->getMTLFunction(&shaderConfig, pSS->pSpecializationInfo, this, pStageFB, unoptimized);
