@@ -1,0 +1,141 @@
+SPIRV-Cross (utmapp fork, used by UTM's MoltenVK): support the DrawIndex
+builtin (gl_DrawID) in MSL vertex shaders.
+
+SPIRV-Cross refused DrawIndex with "DrawIndex is not supported in MSL", so
+MoltenVK failed every pipeline whose vertex shader reads gl_DrawID, while it
+reports shaderDrawParameters. DXVK's HUD vertex shader reads gl_DrawID, and
+under Venus the failed pipeline is fatal: the guest aborts when it binds it.
+Tomb Raider: Underworld died ten seconds after DXVK created its swapchain with
+DXVK_HUD set.
+
+Metal has no draw index, so the API passes it in a buffer, like the view mask:
+a new option, draw_index_buffer_index, names the buffer, and
+needs_draw_index_buffer() tells the API that the shader reads it. The entry
+point loads gl_DrawID from the buffer's first word.
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index d1cbf9ac..0986689d 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -1168,6 +1168,19 @@ void CompilerMSL::build_implicit_builtins()
+ 		view_mask_buffer_id = var_id;
+ 	}
+ 
++	// Metal has no draw index, so the API passes it in a buffer: 0 for a direct draw,
++	// the index of the draw for each draw it emits for a multi-draw.
++	if (active_input_builtins.get(BuiltInDrawIndex))
++	{
++		uint32_t var_id = build_constant_uint_array_pointer();
++		set_name(var_id, "spvDrawIndex");
++		// This should never match anything.
++		set_decoration(var_id, DecorationDescriptorSet, ~(7u));
++		set_decoration(var_id, DecorationBinding, msl_options.draw_index_buffer_index);
++		set_extended_decoration(var_id, SPIRVCrossDecorationResourceIndexPrimary, msl_options.draw_index_buffer_index);
++		draw_index_buffer_id = var_id;
++	}
++
+ 	if (!buffers_requiring_dynamic_offset.empty())
+ 	{
+ 		uint32_t var_id = build_constant_uint_array_pointer();
+@@ -2479,6 +2492,8 @@ string CompilerMSL::compile()
+ 		add_active_interface_variable(texture_offset_buffer_id);
+ 	if (view_mask_buffer_id)
+ 		add_active_interface_variable(view_mask_buffer_id);
++	if (draw_index_buffer_id)
++		add_active_interface_variable(draw_index_buffer_id);
+ 	if (dynamic_offsets_buffer_id)
+ 		add_active_interface_variable(dynamic_offsets_buffer_id);
+ 	if (builtin_layer_id)
+@@ -15342,9 +15357,6 @@ string CompilerMSL::member_attribute_qualifier(const SPIRType &type, uint32_t in
+ 
+ 				return string(" [[") + builtin_qualifier(builtin) + "]]";
+ 
+-			case BuiltInDrawIndex:
+-				SPIRV_CROSS_THROW("DrawIndex is not supported in MSL.");
+-
+ 			default:
+ 				return "";
+ 			}
+@@ -16231,6 +16243,7 @@ bool CompilerMSL::is_direct_input_builtin(BuiltIn bi_type)
+ 		return !msl_options.emulate_subgroups;
+ 	// Any stage function in
+ 	case BuiltInDeviceIndex:
++	case BuiltInDrawIndex:
+ 	case BuiltInSubgroupEqMask:
+ 	case BuiltInSubgroupGeMask:
+ 	case BuiltInSubgroupGtMask:
+@@ -17489,6 +17502,12 @@ void CompilerMSL::fix_up_shader_inputs_outputs()
+ 					});
+ 				}
+ 				break;
++			case BuiltInDrawIndex:
++				entry_func.fixup_hooks_in.push_back([=]() {
++					statement(builtin_type_decl(bi_type), " ", to_expression(var_id), " = ",
++					          to_expression(draw_index_buffer_id), "[0];");
++				});
++				break;
+ 			case BuiltInDeviceIndex:
+ 				// Metal pipelines belong to the devices which create them, so we'll
+ 				// need to create a MTLPipelineState for every MTLDevice in a grouped
+@@ -19725,7 +19744,8 @@ string CompilerMSL::builtin_to_glsl(BuiltIn builtin, StorageClass storage)
+ 			SPIRV_CROSS_THROW("BaseInstance requires Metal 1.1 and Mac or Apple A9+ hardware.");
+ 		}
+ 	case BuiltInDrawIndex:
+-		SPIRV_CROSS_THROW("DrawIndex is not supported in MSL.");
++		// Metal has no draw index. The entry point reads it from a buffer; see fix_up_shader_inputs_outputs().
++		return "gl_DrawID";
+ 
+ 	// When used in the entry function, output builtins are qualified with output struct name.
+ 	// Test storage class as NOT Input, as output builtins might be part of generic type.
+@@ -20082,7 +20102,7 @@ string CompilerMSL::builtin_type_decl(BuiltIn builtin, uint32_t id)
+ 	case BuiltInBaseInstance:
+ 		return "uint";
+ 	case BuiltInDrawIndex:
+-		SPIRV_CROSS_THROW("DrawIndex is not supported in MSL.");
++		return "uint";
+ 
+ 	// Vertex function out
+ 	case BuiltInClipDistance:
+@@ -21243,6 +21263,7 @@ void CompilerMSL::cast_from_variable_load(uint32_t source_id, std::string &expr,
+ 	case BuiltInSubgroupLocalInvocationId:
+ 	case BuiltInViewIndex:
+ 	case BuiltInVertexIndex:
++	case BuiltInDrawIndex:
+ 	case BuiltInInstanceIndex:
+ 	case BuiltInBaseInstance:
+ 	case BuiltInBaseVertex:
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 0049499a..dca3583e 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -339,6 +339,8 @@ public:
+ 		uint32_t draw_info_index = 20;
+ 		uint32_t xfb_buffer_index = 19;
+ 		uint32_t texture_offset_buffer_index = 18;
++		// Buffer that holds the draw index (gl_DrawID) of the current draw, for vertex shaders that read it.
++		uint32_t draw_index_buffer_index = 17;
+ 		uint32_t shader_input_wg_index = 0;
+ 		uint32_t device_index = 0;
+ 		uint32_t enable_frag_output_mask = 0xffffffff;
+@@ -689,6 +691,13 @@ public:
+ 		return msl_options.multiview && !msl_options.view_index_from_device_index;
+ 	}
+ 
++	// Provide feedback to calling API to allow it to pass a buffer
++	// containing the draw index of the current draw.
++	bool needs_draw_index_buffer() const
++	{
++		return draw_index_buffer_id != 0;
++	}
++
+ 	bool needs_xfb_buffer() const
+ 	{
+ 		return xfb_buffer_id != 0;
+@@ -1288,6 +1297,7 @@ protected:
+ 	uint32_t buffer_size_buffer_id = 0;
+ 	uint32_t texture_offset_buffer_id = 0;
+ 	uint32_t view_mask_buffer_id = 0;
++	uint32_t draw_index_buffer_id = 0;
+ 	uint32_t dynamic_offsets_buffer_id = 0;
+ 	uint32_t xfb_buffer_id = 0;
+ 	uint32_t uint_type_id = 0;
