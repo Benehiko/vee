@@ -164,7 +164,13 @@ and `glxgears` 120. When measuring, close GNOME's Activities overview first;
 GNOME opens it at login, and windows inside it receive frames at a few
 per second.
 
-## Guest Mesa with vee's Venus patch
+## Guest Mesa with vee's Venus patches
+
+vee carries two patches for the guest's Mesa 26.2.8. The first removes a
+bottleneck; the second keeps a shader that the Mac cannot compile from
+killing the application.
+
+### Descriptor set updates
 
 Stock Mesa limits Direct3D 12 games on Venus. Every Vulkan call that goes
 to the host takes one mutex, the ring mutex in Mesa's
@@ -174,8 +180,7 @@ mutex. In Elden Ring, seven render threads queued on it, the host's ring
 thread idled half the time, and the Mac's GPU was busy about a third of the
 time at 20 frames per second.
 
-vee carries one patch for the guest's Mesa 26.2.8,
-`mesa-26.2.8-venus-batch-set-updates.patch`. Each thread collects its
+`mesa-26.2.8-venus-batch-set-updates.patch` fixes this. Each thread collects its
 descriptor set updates in its own buffer, and any other command bound for
 the ring first sends every thread's buffer, so the host sees the calls in
 the order the application made them. Elden Ring (x86-64 driver under FEX,
@@ -191,8 +196,37 @@ to 18.9 frames per second: a writer preempted between reserving and
 publishing stalls every later writer. Both kept one ring command per
 update; the patch cuts the number of trips through the mutex instead.
 
+### Pipelines the Mac cannot build
+
+Stock Venus creates a pipeline without waiting for the host when the
+calling thread created the device, a command pool or a descriptor pool,
+or submitted work to a queue. `vkCreateGraphicsPipelines` and
+`vkCreateComputePipelines` then return success at once. When MoltenVK
+cannot translate one of the pipeline's shaders to Metal, the host creates
+nothing for that handle, and the application's next `vkCmdBindPipeline`
+names an unknown object. The host then stops serving the application, which
+hangs or aborts; Wine reports `EXCEPTION_WINE_ASSERTION`. The Mac's
+`qemu.log` shows the sequence:
+
+```text
+[mvk-error] VK_ERROR_INITIALIZATION_FAILED: Vertex shader function could not be compiled into pipeline.
+vkr: failed to look up object 12 of type 19
+vkr: vkCmdBindPipeline resulted in CS error
+vkr: ring_submit_cmd: vn_dispatch_command failed
+```
+
+`mesa-26.2.8-venus-sync-pipeline-create.patch` makes both calls wait for
+the host's answer on every thread, as they already did on other threads.
+A pipeline the host cannot build now returns
+`VK_ERROR_INITIALIZATION_FAILED` with a null handle, and the application
+decides what to do without it. Such a thread now waits one round trip for
+each pipeline it creates. The host compiled each pipeline on the same
+thread before, so the host's work does not change.
+
+### Building the packages
+
 `scripts/build-mesa-rpm.sh` rebuilds Fedora 45's `mesa` 26.2.8 packages
-with the patch, in a container, as release `1.vee1`. Build each
+with both patches, in a container, as release `1.vee2`. Build each
 architecture the guest needs: `x86_64` for the driver inside FEX's x86 root
 filesystem, which Proton games load, and `aarch64` for native programs and
 for games that use FEX's Vulkan thunk.
@@ -212,7 +246,7 @@ driver file there directly, and keep the original:
 ```sh
 R=~/.fex-emu/RootFS/Fedora_45
 mkdir -p /tmp/mesa-x86 && cd /tmp/mesa-x86
-rpm2cpio ~/mesa-rpms-x86_64/mesa-vulkan-drivers-26.2.8-1.vee1.fc45.x86_64.rpm | cpio -idm ./usr/lib64/libvulkan_virtio.so
+rpm2cpio ~/mesa-rpms-x86_64/mesa-vulkan-drivers-26.2.8-1.vee2.fc45.x86_64.rpm | cpio -idm ./usr/lib64/libvulkan_virtio.so
 chmod u+w "$R/usr/lib64"
 cp -p "$R/usr/lib64/libvulkan_virtio.so" "$R/usr/lib64/libvulkan_virtio.so.stock"
 install -m 0555 usr/lib64/libvulkan_virtio.so "$R/usr/lib64/libvulkan_virtio.so"
@@ -238,7 +272,7 @@ packages it names).
 ## Where a game's frame time goes
 
 These measurements come from an Apple M4 Max host and a Fedora 45 guest,
-with the Mesa patch above in the x86-64 driver and Proton games running
+with the descriptor set patch above in the x86-64 driver and Proton games running
 under FEX.
 
 **Elden Ring** runs at 34 to 43 frames per second with the GPU about 55%

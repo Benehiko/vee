@@ -58,7 +58,7 @@ assume 30 frames per second.
 
 Follow the [DirectX 12 guide]({{< relref "directx12" >}}). Stock Mesa holds the
 game to 15 to 21 frames per second;
-[vee's patched Mesa](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#guest-mesa-with-vees-venus-patch)
+[vee's patched Mesa](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#guest-mesa-with-vees-venus-patches)
 raises that to 34 to 43. The game freezes for up to 0.7 seconds at a time while
 Metal compiles shaders, and runs smoothly once they are cached.
 
