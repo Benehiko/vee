@@ -1,0 +1,129 @@
+Venus: create graphics and compute pipelines synchronously
+
+Venus creates a pipeline asynchronously when the calling thread has
+created the device, a command pool or a descriptor pool, or has
+submitted to a queue: vkCreateGraphicsPipelines and
+vkCreateComputePipelines go to the primary ring, return VK_SUCCESS, and
+never learn whether the renderer built the pipeline. When the renderer
+fails (in a vee guest, when MoltenVK cannot translate a shader to Metal),
+it creates no object for the handle. The application's next
+vkCmdBindPipeline names an unknown object, the renderer marks the ring
+fatal, and the guest driver hangs or aborts the process.
+
+Both functions now always wait for the renderer's reply, as they already
+did on every other thread and for pipelines that ask for an early return.
+A pipeline the renderer cannot build returns its error, usually
+VK_ERROR_INITIALIZATION_FAILED, with the handle set to VK_NULL_HANDLE,
+and the application can carry on without it.
+
+The cost is one round trip per pipeline created on such a thread: the
+thread waits for the ring to reach the create and for the renderer to
+build the pipeline, where it used to go on encoding. The renderer builds
+pipelines on the ring thread either way, so the work the host does is
+unchanged; the thread only loses the overlap. Threads that only build
+pipelines, such as the compiler workers of DXVK, never set the asynchronous
+flag and already waited. Ray tracing pipelines keep the asynchronous path;
+MoltenVK does not offer them.
+
+--- a/src/virtio/vulkan/vn_pipeline.c
++++ b/src/virtio/vulkan/vn_pipeline.c
+@@ -1682,7 +1682,6 @@
+    struct vn_device *dev = vn_device_from_handle(device);
+    const VkAllocationCallbacks *alloc =
+       pAllocator ? pAllocator : &dev->base.vk.alloc;
+-   bool want_sync = false;
+    VkResult result;
+ 
+    /* silence -Wmaybe-uninitialized false alarm on release build with gcc */
+@@ -1704,9 +1703,6 @@
+ 
+       const VkPipelineCreateFlags2 flags2 = vn_pipeline_create_flags2(
+          pCreateInfos[i].pNext, pCreateInfos[i].flags);
+-      if (flags2 & VN_PIPELINE_CREATE_SYNC_MASK)
+-         want_sync = true;
+-
+       vn_graphics_pipeline_state_fill(&pCreateInfos[i], flags2,
+                                       &pipeline->state, &fix_descs[i]);
+    }
+@@ -1740,24 +1736,17 @@
+       STACK_ARRAY_FINISH(fix_descs);
+       return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+    }
+-
+-   if (want_sync || target_ring != dev->primary_ring) {
+-      if (target_ring == dev->primary_ring) {
+-         VN_TRACE_SCOPE("want sync");
+-      }
+ 
+-      result = vn_call_vkCreateGraphicsPipelines(
+-         target_ring, device, pipelineCache, createInfoCount, pCreateInfos,
+-         NULL, pPipelines);
+-      if (result != VK_SUCCESS)
+-         vn_destroy_failed_pipeline_handles(dev, createInfoCount, pPipelines,
+-                                            alloc);
+-   } else {
+-      vn_async_vkCreateGraphicsPipelines(target_ring, device, pipelineCache,
+-                                         createInfoCount, pCreateInfos, NULL,
+-                                         pPipelines);
+-      result = VK_SUCCESS;
+-   }
++   /* Always synchronous: the renderer creates no object for a pipeline it
++    * fails to build, so an asynchronous create would leave the app a handle
++    * whose first use makes the renderer kill the ring.
++    */
++   result = vn_call_vkCreateGraphicsPipelines(target_ring, device,
++                                              pipelineCache, createInfoCount,
++                                              pCreateInfos, NULL, pPipelines);
++   if (result != VK_SUCCESS)
++      vn_destroy_failed_pipeline_handles(dev, createInfoCount, pPipelines,
++                                         alloc);
+ 
+    vk_free(alloc, fix_tmp);
+    STACK_ARRAY_FINISH(fix_descs);
+@@ -1775,7 +1764,6 @@
+    struct vn_device *dev = vn_device_from_handle(device);
+    const VkAllocationCallbacks *alloc =
+       pAllocator ? pAllocator : &dev->base.vk.alloc;
+-   bool want_sync = false;
+    VkResult result;
+ 
+    memset(pPipelines, 0, sizeof(*pPipelines) * createInfoCount);
+@@ -1793,11 +1781,6 @@
+          pipeline->layout = vn_pipeline_layout_ref(dev, layout);
+       }
+ 
+-      if (vn_pipeline_create_flags2(pCreateInfos[i].pNext,
+-                                    pCreateInfos[i].flags) &
+-          VN_PIPELINE_CREATE_SYNC_MASK)
+-         want_sync = true;
+-
+       vn_invalidate_pipeline_creation_feedback(
+          (const VkBaseInStructure *)pCreateInfos[i].pNext);
+    }
+@@ -1808,19 +1791,13 @@
+       return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+    }
+ 
+-   if (want_sync || target_ring != dev->primary_ring) {
+-      result = vn_call_vkCreateComputePipelines(
+-         target_ring, device, pipelineCache, createInfoCount, pCreateInfos,
+-         NULL, pPipelines);
+-      if (result != VK_SUCCESS)
+-         vn_destroy_failed_pipeline_handles(dev, createInfoCount, pPipelines,
+-                                            alloc);
+-   } else {
+-      vn_async_vkCreateComputePipelines(target_ring, device, pipelineCache,
+-                                        createInfoCount, pCreateInfos, NULL,
+-                                        pPipelines);
+-      result = VK_SUCCESS;
+-   }
++   /* Synchronous for the same reason as graphics pipelines. */
++   result = vn_call_vkCreateComputePipelines(target_ring, device,
++                                             pipelineCache, createInfoCount,
++                                             pCreateInfos, NULL, pPipelines);
++   if (result != VK_SUCCESS)
++      vn_destroy_failed_pipeline_handles(dev, createInfoCount, pPipelines,
++                                         alloc);
+ 
+    return vn_result(dev->instance, result);
+ }

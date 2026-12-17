@@ -1,9 +1,10 @@
 #!/bin/sh
 #
 # build-mesa-rpm.sh: rebuild Fedora 45's mesa 26.2.8 packages with vee's
-# Venus patches, for a vee gaming guest. The patches remove the ring-mutex
-# bottleneck that limits Direct3D 12 games on Venus; docs/venus-macos.md
-# explains them.
+# Venus patches, for a vee gaming guest. One patch removes the ring-mutex
+# bottleneck that limits Direct3D 12 games on Venus; the other returns an
+# error for a pipeline the Mac cannot compile instead of killing the game.
+# docs/venus-macos.md explains them.
 #
 # It builds in a container of Fedora 45 for the given architecture and
 # leaves the RPMs in ./mesa-rpms-<arch> (or the directory given second):
@@ -16,14 +17,14 @@
 #
 # The spec is Fedora's, pinned to SPEC_COMMIT (the 26.2.8-1 release), plus
 # the scripts/patches/mesa-26.2.8-venus-*.patch files. The release becomes
-# 1.vee1, so the packages upgrade the stock 26.2.8-1 ones.
+# 1.vee2, so the packages upgrade the stock 26.2.8-1 ones and vee's 1.vee1.
 set -eu
 
 ARCH="${1:-aarch64}"
 OUT="${2:-$PWD/mesa-rpms-$ARCH}"
 SPEC_COMMIT=95e05bb8ea6c879b5cb8dccc3afe19c358ca018a
-VEE_RELEASE=1.vee1
-PATCHES="mesa-26.2.8-venus-batch-set-updates.patch"
+VEE_RELEASE=1.vee2
+PATCHES="mesa-26.2.8-venus-batch-set-updates.patch mesa-26.2.8-venus-sync-pipeline-create.patch"
 PATCHES_URL="${PATCHES_URL:-https://raw.githubusercontent.com/Benehiko/vee/main/scripts/patches}"
 # CPUS caps the container, so a build on the Mac leaves room for a running VM.
 CPUS="${CPUS:-4}"
