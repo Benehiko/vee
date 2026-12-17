@@ -1,0 +1,376 @@
+venus: keep failed pipelines so the context survives them
+
+Mesa's Venus driver creates most pipelines asynchronously and never
+reads the reply, so it cannot learn that the host failed to create
+one. MoltenVK fails pipelines whose shaders it cannot translate, for
+example a 64-bit atomic add on a buffer. vkr then dropped the guest's
+object id, the guest's next vkCmdBindPipeline named an unknown id,
+the decoder went fatal and the guest lost its device.
+
+When vkCreateGraphicsPipelines or vkCreateComputePipelines fails,
+register every entry anyway: successful entries keep their handles,
+failed entries get VK_NULL_HANDLE and one log line each. The reply
+still reports the failed entries as VK_NULL_HANDLE, so a guest that
+waits for it frees them as before.
+
+vkCmdBindPipeline of such a pipeline (or of VK_NULL_HANDLE) never
+reaches the driver; the command buffer marks the bind point instead.
+Until the next good bind at that point, or the next
+vkBeginCommandBuffer, vkr drops the draws, dispatches and trace calls
+that would use it, because the driver still holds the previous
+pipeline, or none, and MoltenVK dereferences the bound pipeline when
+it encodes a draw. vkDestroyPipeline and device teardown pass
+VK_NULL_HANDLE to the driver, which the spec allows.
+
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index dc42c5a..de4c936 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -6,6 +6,7 @@
+ #include "vkr_command_buffer.h"
+ 
+ #include "vkr_command_buffer_gen.h"
++#include "vkr_pipeline.h"
+ 
+ #ifdef __clang__
+ #pragma clang diagnostic ignored "-Wgnu-zero-variadic-macro-arguments"
+@@ -125,6 +126,8 @@ vkr_dispatch_vkBeginCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+    struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+    struct vn_device_proc_table *vk = &cmd->device->proc_table;
+ 
++   cmd->failed_pipeline_bind_points = 0;
++
+    vn_replace_vkBeginCommandBuffer_args_handle(args);
+    args->ret = vk->BeginCommandBuffer(args->commandBuffer, args->pBeginInfo);
+ }
+@@ -141,10 +144,45 @@ vkr_dispatch_vkEndCommandBuffer(UNUSED struct vn_dispatch_context *dispatch,
+    args->ret = vk->EndCommandBuffer(args->commandBuffer);
+ }
+ 
++static uint32_t
++vkr_pipeline_bind_point_bit(VkPipelineBindPoint bind_point)
++{
++   switch (bind_point) {
++   case VK_PIPELINE_BIND_POINT_GRAPHICS:
++      return VKR_BIND_POINT_GRAPHICS_BIT;
++   case VK_PIPELINE_BIND_POINT_COMPUTE:
++      return VKR_BIND_POINT_COMPUTE_BIT;
++   case VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR:
++      return VKR_BIND_POINT_RAY_TRACING_BIT;
++   default:
++      return 0;
++   }
++}
++
++/* The driver still has the previous pipeline bound, or none at all, and
++ * MoltenVK dereferences the bound pipeline when it encodes a draw.
++ */
++static inline bool
++vkr_command_buffer_pipeline_failed(VkCommandBuffer handle, uint32_t bind_point_bit)
++{
++   const struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(handle);
++   return cmd->failed_pipeline_bind_points & bind_point_bit;
++}
++
+ static void
+ vkr_dispatch_vkCmdBindPipeline(UNUSED struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdBindPipeline *args)
+ {
++   struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
++   const struct vkr_pipeline *pipeline = vkr_pipeline_from_handle(args->pipeline);
++   const uint32_t bit = vkr_pipeline_bind_point_bit(args->pipelineBindPoint);
++
++   if (!pipeline || pipeline->base.handle.pipeline == VK_NULL_HANDLE) {
++      cmd->failed_pipeline_bind_points |= bit;
++      return;
++   }
++
++   cmd->failed_pipeline_bind_points &= ~bit;
+    VKR_CMD_CALL(CmdBindPipeline, args, args->pipelineBindPoint, args->pipeline);
+ }
+ 
+@@ -242,6 +280,9 @@ static void
+ vkr_dispatch_vkCmdDraw(UNUSED struct vn_dispatch_context *dispatch,
+                        struct vn_command_vkCmdDraw *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDraw, args, args->vertexCount, args->instanceCount, args->firstVertex,
+                 args->firstInstance);
+ }
+@@ -250,6 +291,9 @@ static void
+ vkr_dispatch_vkCmdDrawIndexed(UNUSED struct vn_dispatch_context *dispatch,
+                               struct vn_command_vkCmdDrawIndexed *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawIndexed, args, args->indexCount, args->instanceCount,
+                 args->firstIndex, args->vertexOffset, args->firstInstance);
+ }
+@@ -258,6 +302,9 @@ static void
+ vkr_dispatch_vkCmdDrawIndirect(UNUSED struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdDrawIndirect *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawIndirect, args, args->buffer, args->offset, args->drawCount,
+                 args->stride);
+ }
+@@ -266,6 +313,9 @@ static void
+ vkr_dispatch_vkCmdDrawIndexedIndirect(UNUSED struct vn_dispatch_context *dispatch,
+                                       struct vn_command_vkCmdDrawIndexedIndirect *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawIndexedIndirect, args, args->buffer, args->offset, args->drawCount,
+                 args->stride);
+ }
+@@ -274,6 +324,9 @@ static void
+ vkr_dispatch_vkCmdDispatch(UNUSED struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkCmdDispatch *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_COMPUTE_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDispatch, args, args->groupCountX, args->groupCountY,
+                 args->groupCountZ);
+ }
+@@ -282,6 +335,9 @@ static void
+ vkr_dispatch_vkCmdDispatchIndirect(UNUSED struct vn_dispatch_context *dispatch,
+                                    struct vn_command_vkCmdDispatchIndirect *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_COMPUTE_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDispatchIndirect, args, args->buffer, args->offset);
+ }
+ 
+@@ -537,6 +593,9 @@ static void
+ vkr_dispatch_vkCmdDispatchBase(UNUSED struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdDispatchBase *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_COMPUTE_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDispatchBase, args, args->baseGroupX, args->baseGroupY,
+                 args->baseGroupZ, args->groupCountX, args->groupCountY,
+                 args->groupCountZ);
+@@ -568,6 +627,9 @@ static void
+ vkr_dispatch_vkCmdDrawIndirectCount(UNUSED struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkCmdDrawIndirectCount *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawIndirectCount, args, args->buffer, args->offset, args->countBuffer,
+                 args->countBufferOffset, args->maxDrawCount, args->stride);
+ }
+@@ -577,6 +639,9 @@ vkr_dispatch_vkCmdDrawIndexedIndirectCount(
+    UNUSED struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdDrawIndexedIndirectCount *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawIndexedIndirectCount, args, args->buffer, args->offset,
+                 args->countBuffer, args->countBufferOffset, args->maxDrawCount,
+                 args->stride);
+@@ -639,6 +704,9 @@ vkr_dispatch_vkCmdDrawIndirectByteCountEXT(
+    UNUSED struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdDrawIndirectByteCountEXT *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawIndirectByteCountEXT, args, args->instanceCount,
+                 args->firstInstance, args->counterBuffer, args->counterBufferOffset,
+                 args->counterOffset, args->vertexStride);
+@@ -847,6 +915,9 @@ static void
+ vkr_dispatch_vkCmdDrawMultiEXT(UNUSED struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdDrawMultiEXT *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawMultiEXT, args, args->drawCount, args->pVertexInfo,
+                 args->instanceCount, args->firstInstance, args->stride);
+ }
+@@ -855,6 +926,9 @@ static void
+ vkr_dispatch_vkCmdDrawMultiIndexedEXT(UNUSED struct vn_dispatch_context *dispatch,
+                                       struct vn_command_vkCmdDrawMultiIndexedEXT *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawMultiIndexedEXT, args, args->drawCount, args->pIndexInfo,
+                 args->instanceCount, args->firstInstance, args->stride,
+                 args->pVertexOffset);
+@@ -1174,6 +1248,9 @@ static void
+ vkr_dispatch_vkCmdTraceRaysIndirectKHR(UNUSED struct vn_dispatch_context *dispatch,
+                                        struct vn_command_vkCmdTraceRaysIndirectKHR *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_RAY_TRACING_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdTraceRaysIndirectKHR, args, args->pRaygenShaderBindingTable,
+                 args->pMissShaderBindingTable, args->pHitShaderBindingTable,
+                 args->pCallableShaderBindingTable, args->indirectDeviceAddress);
+@@ -1183,6 +1260,9 @@ static void
+ vkr_dispatch_vkCmdTraceRaysKHR(UNUSED struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdTraceRaysKHR *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_RAY_TRACING_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdTraceRaysKHR, args, args->pRaygenShaderBindingTable,
+                 args->pMissShaderBindingTable, args->pHitShaderBindingTable,
+                 args->pCallableShaderBindingTable, args->width, args->height,
+@@ -1193,6 +1273,9 @@ static void
+ vkr_dispatch_vkCmdTraceRaysIndirect2KHR(UNUSED struct vn_dispatch_context *dispatch,
+                                         struct vn_command_vkCmdTraceRaysIndirect2KHR *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_RAY_TRACING_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdTraceRaysIndirect2KHR, args, args->indirectDeviceAddress);
+ }
+ 
+@@ -1223,6 +1306,9 @@ static void
+ vkr_dispatch_vkCmdDrawMeshTasksEXT(UNUSED struct vn_dispatch_context *dispatch,
+                                    struct vn_command_vkCmdDrawMeshTasksEXT *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawMeshTasksEXT, args, args->groupCountX, args->groupCountY,
+                 args->groupCountZ);
+ }
+@@ -1232,6 +1318,9 @@ vkr_dispatch_vkCmdDrawMeshTasksIndirectEXT(
+    UNUSED struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdDrawMeshTasksIndirectEXT *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawMeshTasksIndirectEXT, args, args->buffer, args->offset,
+                 args->drawCount, args->stride);
+ }
+@@ -1241,6 +1330,9 @@ vkr_dispatch_vkCmdDrawMeshTasksIndirectCountEXT(
+    UNUSED struct vn_dispatch_context *dispatch,
+    struct vn_command_vkCmdDrawMeshTasksIndirectCountEXT *args)
+ {
++   if (vkr_command_buffer_pipeline_failed(args->commandBuffer, VKR_BIND_POINT_GRAPHICS_BIT))
++      return;
++
+    VKR_CMD_CALL(CmdDrawMeshTasksIndirectCountEXT, args, args->buffer, args->offset,
+                 args->countBuffer, args->countBufferOffset, args->maxDrawCount,
+                 args->stride);
+diff --git a/src/venus/vkr_command_buffer.h b/src/venus/vkr_command_buffer.h
+index 90b6d38..a53c187 100644
+--- a/src/venus/vkr_command_buffer.h
++++ b/src/venus/vkr_command_buffer.h
+@@ -17,10 +17,21 @@ struct vkr_command_pool {
+ };
+ VKR_DEFINE_OBJECT_CAST(command_pool, VK_OBJECT_TYPE_COMMAND_POOL, VkCommandPool)
+ 
++/* bits of vkr_command_buffer::failed_pipeline_bind_points */
++#define VKR_BIND_POINT_GRAPHICS_BIT (1u << 0)
++#define VKR_BIND_POINT_COMPUTE_BIT (1u << 1)
++#define VKR_BIND_POINT_RAY_TRACING_BIT (1u << 2)
++
+ struct vkr_command_buffer {
+    struct vkr_object base;
+ 
+    struct vkr_device *device;
++
++   /* Bind points whose last bound pipeline failed to create. The driver
++    * never saw that bind, so draws, dispatches and trace calls at these bind
++    * points are dropped until a working pipeline is bound again.
++    */
++   uint32_t failed_pipeline_bind_points;
+ };
+ VKR_DEFINE_OBJECT_CAST(command_buffer, VK_OBJECT_TYPE_COMMAND_BUFFER, VkCommandBuffer)
+ 
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index 76709b9..fcd39d5 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -105,6 +105,38 @@ vkr_dispatch_vkMergePipelineCaches(UNUSED struct vn_dispatch_context *dispatch,
+                                        args->pSrcCaches);
+ }
+ 
++/* Mesa's Venus driver creates most pipelines without waiting for the reply,
++ * so it never learns that one failed: it goes on to bind and destroy it.
++ * Keep an object with VK_NULL_HANDLE for each failed entry, because an id
++ * with no object makes the decoder kill the whole context. The command
++ * buffer code skips binds of such a pipeline and the draws that need it.
++ */
++static void
++vkr_pipeline_add_array_with_failures(struct vkr_context *ctx,
++                                     struct vkr_device *dev,
++                                     struct object_array *arr,
++                                     VkPipeline *args_pPipelines,
++                                     VkResult result,
++                                     const char *cmd_name)
++{
++   for (uint32_t i = 0; i < arr->count; i++) {
++      struct vkr_pipeline *obj = arr->objects[i];
++
++      obj->base.handle.pipeline = ((VkPipeline *)arr->handle_storage)[i];
++      if (obj->base.handle.pipeline == VK_NULL_HANDLE) {
++         vkr_log("%s failed (VkResult %d) for pipeline %" PRIu64
++                 "; skipping the draws and dispatches that use it",
++                 cmd_name, result, obj->base.id);
++         args_pPipelines[i] = VK_NULL_HANDLE;
++      }
++
++      vkr_device_add_object(ctx, dev, &obj->base);
++   }
++
++   arr->objects_stolen = true;
++   object_array_fini(arr);
++}
++
+ static void
+ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+                                        struct vn_command_vkCreateGraphicsPipelines *args)
+@@ -114,9 +146,16 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct object_array arr;
+ 
+-   if (vkr_graphics_pipeline_create_array(ctx, args, &arr) < VK_SUCCESS)
++   if (vkr_graphics_pipeline_init_array(ctx, args, &arr) != VK_SUCCESS)
+       return;
+ 
++   memset(arr.handle_storage, 0, sizeof(VkPipeline) * arr.count);
++   if (vkr_graphics_pipeline_create_driver_handles(ctx, args, &arr) < VK_SUCCESS) {
++      vkr_pipeline_add_array_with_failures(ctx, dev, &arr, args->pPipelines, args->ret,
++                                           "vkCreateGraphicsPipelines");
++      return;
++   }
++
+    vkr_pipeline_add_array(ctx, dev, &arr, args->pPipelines);
+ }
+ 
+@@ -129,9 +168,16 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct object_array arr;
+ 
+-   if (vkr_compute_pipeline_create_array(ctx, args, &arr) < VK_SUCCESS)
++   if (vkr_compute_pipeline_init_array(ctx, args, &arr) != VK_SUCCESS)
+       return;
+ 
++   memset(arr.handle_storage, 0, sizeof(VkPipeline) * arr.count);
++   if (vkr_compute_pipeline_create_driver_handles(ctx, args, &arr) < VK_SUCCESS) {
++      vkr_pipeline_add_array_with_failures(ctx, dev, &arr, args->pPipelines, args->ret,
++                                           "vkCreateComputePipelines");
++      return;
++   }
++
+    vkr_pipeline_add_array(ctx, dev, &arr, args->pPipelines);
+ }
+ 

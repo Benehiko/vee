@@ -165,14 +165,22 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
   # so vkr_context_get_resource must read the entry before it drops the lock;
   # the patch does, and fixes contexts dying with "invalid res_id" or "failed
   # to look up object". Upstream has the same code.
-  VIRGL_PATCH="$SCRIPT_DIR/patches/virglrenderer-utm-resource-lookup-race.patch"
-  if [[ -f "$VIRGL_PATCH" ]]; then
+  #
+  # Mesa creates most pipelines without waiting for the reply, so it never
+  # learns when MoltenVK rejects one, and the guest's next bind of it used to
+  # kill the context. virglrenderer-keep-failed-pipelines.patch keeps an empty
+  # object for each failed pipeline and drops the binds and draws that use it,
+  # so the game loses those draws instead of its device.
+  VIRGL_PATCH_APPLIED=""
+  for VIRGL_PATCH in "$SCRIPT_DIR/patches/virglrenderer-utm-resource-lookup-race.patch" \
+                     "$SCRIPT_DIR/patches/virglrenderer-keep-failed-pipelines.patch"; do
+    [[ -f "$VIRGL_PATCH" ]] || continue
     echo "==> Applying $(basename "$VIRGL_PATCH") to virglrenderer"
     patch -d "$VIRGL_SRC" -p1 --no-backup-if-mismatch < "$VIRGL_PATCH"
-    VIRGL_PATCH_APPLIED="$VIRGL_PATCH"
+    VIRGL_PATCH_APPLIED="${VIRGL_PATCH_APPLIED:+$VIRGL_PATCH_APPLIED }$VIRGL_PATCH"
     mkdir -p "$OUT"
     cp "$VIRGL_PATCH" "$OUT/"
-  fi
+  done
   ANGLE_P="$(brew --prefix startergo/angle/angle)"
   EPOXY_P="$(brew --prefix startergo/libepoxy/libepoxy)"
   ( cd "$VIRGL_SRC" &&
