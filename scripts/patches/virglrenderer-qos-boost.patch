@@ -1,0 +1,135 @@
+Run the render server and its workers as an app at user-interactive QoS
+
+Under thermal pressure macOS moves the Venus render server's work to the
+efficiency cores. The server and every context worker it spawns now set
+QOS_CLASS_USER_INTERACTIVE on the main thread and on each thread started
+through thrd_create (ring, queue sync, fence and monitor threads), and
+both spawn sites give the child the application process type, which is
+what taskpolicy -a does; without it the threads stay at priority 31.
+VEE_QOS_BOOST=0 in QEMU's environment, which the server and its workers
+inherit, turns both off.
+
+diff --git a/src/virgl_apple_qos.h b/src/virgl_apple_qos.h
+new file mode 100644
+--- /dev/null
++++ b/src/virgl_apple_qos.h
+@@ -0,0 +1,39 @@
++#ifndef VIRGL_APPLE_QOS_H
++#define VIRGL_APPLE_QOS_H
++
++#ifdef __APPLE__
++
++#include <pthread.h>
++#include <pthread/qos.h>
++#include <spawn.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define VIRGL_POSIX_SPAWN_PROC_TYPE_APP_DEFAULT 0x00000100
++
++int posix_spawnattr_setprocesstype_np(posix_spawnattr_t *attr, const int type);
++
++static inline bool
++virgl_apple_qos_enabled(void)
++{
++   const char *v = getenv("VEE_QOS_BOOST");
++   return !(v && !strcmp(v, "0"));
++}
++
++static inline void
++virgl_apple_qos_boost_self(void)
++{
++   if (virgl_apple_qos_enabled())
++      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++}
++
++static inline void
++virgl_apple_spawn_as_app(posix_spawnattr_t *attr)
++{
++   if (virgl_apple_qos_enabled())
++      posix_spawnattr_setprocesstype_np(attr, VIRGL_POSIX_SPAWN_PROC_TYPE_APP_DEFAULT);
++}
++
++#endif
++#endif
+diff --git a/src/mesa/compat/c11/threads_posix.h b/src/mesa/compat/c11/threads_posix.h
+--- a/src/mesa/compat/c11/threads_posix.h
++++ b/src/mesa/compat/c11/threads_posix.h
+@@ -48,7 +48,10 @@
+ #endif
+ 
+ 
+ #include <pthread.h>
++#ifdef __APPLE__
++#include "../../../virgl_apple_qos.h"
++#endif
+ 
+ /*---------------------------- macros ----------------------------*/
+ #ifndef __once_flag_defined
+@@ -87,6 +90,9 @@ impl_thrd_routine(void *p)
+ {
+     struct impl_thrd_param pack = *((struct impl_thrd_param *)p);
+     free(p);
++#ifdef __APPLE__
++    virgl_apple_qos_boost_self();
++#endif
+     return (void*)(intptr_t)pack.func(pack.arg);
+ }
+ 
+diff --git a/server/main.c b/server/main.c
+--- a/server/main.c
++++ b/server/main.c
+@@ -6,4 +6,8 @@
+ #include "render_context.h"
+ #include "render_server.h"
++
++#ifdef __APPLE__
++#include "../src/virgl_apple_qos.h"
++#endif
+ 
+ /* The main process is the server process.  It enters render_server_main and
+@@ -31,5 +35,8 @@ int
+ main(int argc, char **argv)
+ {
++#ifdef __APPLE__
++   virgl_apple_qos_boost_self();
++#endif
+    render_log_init();
+ 
+    struct render_context_args ctx_args;
+diff --git a/src/proxy/proxy_server.c b/src/proxy/proxy_server.c
+--- a/src/proxy/proxy_server.c
++++ b/src/proxy/proxy_server.c
+@@ -12,6 +12,7 @@
+ #ifdef __APPLE__
+ #include <crt_externs.h>
+ #include <spawn.h>
++#include "../virgl_apple_qos.h"
+ #endif
+ 
+ #include "server/render_protocol.h"
+@@ -73,6 +74,7 @@ proxy_server_spawn(const char *exec_path, char *const argv[], int remote_fd)
+    posix_spawnattr_setflags(&attr,
+                             POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
++   virgl_apple_spawn_as_app(&attr);
+ 
+    posix_spawn_file_actions_t file_actions;
+    if (posix_spawn_file_actions_init(&file_actions) != 0) {
+diff --git a/server/render_worker.c b/server/render_worker.c
+--- a/server/render_worker.c
++++ b/server/render_worker.c
+@@ -464,4 +464,5 @@
+ #include "render_context.h"
+ #include "virglrenderer.h"
++#include "../src/virgl_apple_qos.h"
+ 
+ /* On macOS, fork() without exec() inherits stale XPC connections
+@@ -504,5 +505,6 @@ render_worker_spawn(const struct render_context_args *ctx_args)
+    if (posix_spawnattr_init(&attr) != 0)
+       return -1;
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
++   virgl_apple_spawn_as_app(&attr);
+ 
+    /* The universal server binary carries one neptune D3D backend per slice:
