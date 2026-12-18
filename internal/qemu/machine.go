@@ -51,6 +51,7 @@ type BaseMachine struct {
 	name         string
 	architecture string
 	binaryPath   string
+	gameMode     bool
 	accelerator  Accelerator
 	accelOpts    []string // extra -accel suboptions, e.g. "ipa-granule=4k"
 	cpu          *CPU
@@ -181,6 +182,15 @@ func WithArchitecture(arch string) QemuOptions {
 func WithBinary(path string) QemuOptions {
 	return func(q *BaseMachine) {
 		q.binaryPath = path
+	}
+}
+
+// WithGameMode runs QEMU from an app bundle that macOS treats as a game, so
+// macOS turns on Game Mode while the VM window is in full screen. Only macOS
+// hosts support it.
+func WithGameMode(on bool) QemuOptions {
+	return func(q *BaseMachine) {
+		q.gameMode = on
 	}
 }
 
@@ -588,6 +598,13 @@ func (q *BaseMachine) start(ctx context.Context, detach bool) (*StartResult, err
 	binary := q.binaryPath
 	if binary == "" {
 		binary = q.provider.Config().QemuBinaryPath
+	}
+	if q.gameMode {
+		b, err := gameModeBinary(binary)
+		if err != nil {
+			return nil, fmt.Errorf("game mode: %w", err)
+		}
+		binary = b
 	}
 	args := q.Args()
 	q.provider.Logger().Info("starting QEMU",

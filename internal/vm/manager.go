@@ -1728,6 +1728,9 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 		}
 		opts = append(opts, qemu.WithEnv(cfg.QemuEnv))
 	}
+	if cfg.GPU.GameMode {
+		opts = append(opts, qemu.WithGameMode(true))
+	}
 
 	// CPU — gaming passthrough merges GamingCPUFlags before building.
 	cpuModel := cfg.CPUModel

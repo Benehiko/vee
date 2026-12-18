@@ -34,7 +34,14 @@ func hardenBinary(binPath string) error {
 		//nolint:gosec,noctx // fixed "xattr" binary; veeRoot is derived from binPath (UserHomeDir + fixed names), not user input. Best-effort cleanup.
 		_ = exec.Command("xattr", "-dr", "com.apple.quarantine", veeRoot).Run()
 	}
+	return Sign(binPath)
+}
 
+// Sign applies an ad-hoc code signature carrying vee's QEMU entitlements to
+// binPath. An ad-hoc signature needs no certificate or Apple Developer
+// identity. When binPath is the executable of an app bundle, codesign signs
+// the bundle and binds its Info.plist.
+func Sign(binPath string) error {
 	codesign, err := exec.LookPath("codesign")
 	if err != nil {
 		return fmt.Errorf("codesign not found — install the Xcode command line tools; " +

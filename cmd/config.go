@@ -31,6 +31,7 @@ var (
 	configQemuEnv      []string
 	configQemuEnvUnset []string
 	configFullScreen   bool
+	configGameMode     bool
 	configGamepad      bool
 )
 
@@ -130,6 +131,11 @@ var configOptions = []configOption{
 		flags:  []string{"full-screen"},
 		change: always(func() vm.ConfigChange { return vm.SetFullScreen(configFullScreen) }),
 		done:   func(cfg *vm.VMConfig) string { return "full screen turned " + onOff(cfg.GPU.FullScreen) },
+	},
+	{
+		flags:  []string{"game-mode"},
+		change: always(func() vm.ConfigChange { return vm.SetGameMode(configGameMode) }),
+		done:   func(cfg *vm.VMConfig) string { return "game mode turned " + onOff(cfg.GPU.GameMode) },
 	},
 	{
 		flags:  []string{"audio"},
@@ -249,6 +255,7 @@ that also reach a running VM: --gamepad, and --ssh-port on user-mode NAT.`,
 
 func init() {
 	configCmd.Flags().BoolVar(&configFullScreen, "full-screen", false, "Open the VM window in full screen (--full-screen=false for a normal window); the guest desktop takes the screen's resolution. Applies on the next start")
+	configCmd.Flags().BoolVar(&configGameMode, "game-mode", false, "Have macOS treat the VM as a game, so Game Mode gives it first claim on the CPU and GPU while its window is in full screen (--game-mode=false turns it off); macOS only, applies on the next start")
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
 	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
 	configCmd.Flags().BoolVar(&configClipboard, "clipboard", true, "Share the host clipboard (text) with a windowed guest on macOS, or stop with --clipboard=false; applies on the next start")

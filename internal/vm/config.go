@@ -135,6 +135,10 @@ type GPUConfig struct {
 	// follows the window's size, so the desktop takes the screen's
 	// resolution.
 	FullScreen bool `yaml:"full_screen,omitempty" json:"full_screen,omitempty"`
+	// GameMode runs QEMU from an app bundle that macOS treats as a game, so
+	// macOS turns on Game Mode while the VM window is in full screen: the VM
+	// gets first claim on the CPU and GPU. macOS hosts only.
+	GameMode bool `yaml:"game_mode,omitempty" json:"game_mode,omitempty"`
 	// VNC is the -vnc display address for GPU mode helios (e.g.
 	// "127.0.0.1:1" = TCP 5901). Helios renders through egl-headless, which
 	// has no window, so VNC is how the guest screen is viewed. Empty picks
