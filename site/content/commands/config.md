@@ -31,6 +31,9 @@ vee config
 # Open the VM window in full screen from its next start (--full-screen=false undoes it)
 vee config myvm --full-screen
 
+# Have macOS treat the VM as a game, so Game Mode turns on in full screen (macOS only)
+vee config myvm --game-mode
+
 # Stop sharing the Mac's clipboard with the VM (--clipboard shares it again)
 vee config myvm --clipboard=false
 

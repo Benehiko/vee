@@ -256,6 +256,22 @@ The desktop template gives the VM a sound card that plays through the Mac.
 If a game is silent, check that the VM has one (`vee config gamer --audio`,
 then restart the VM) and that the game was not launched muted.
 
+### Game Mode
+
+macOS Game Mode gives a full-screen game first claim on the CPU and GPU and
+holds back background work. macOS grants it only to apps that declare
+themselves games, and QEMU is a bare executable, so turn it on for the VM:
+
+```sh
+vee config gamer --game-mode
+vee stop gamer && vee start gamer
+```
+
+vee then runs QEMU from a copy inside an app bundle marked as a game
+(`gamemode/vee.app` next to the QEMU bundle), signed ad hoc with the same
+entitlements as QEMU itself. With the VM window in full screen and in front,
+the Game Mode icon appears in the menu bar.
+
 ## Troubleshooting
 
 `vee debug trace <vm>` names what limits a running game's frame rate, and
