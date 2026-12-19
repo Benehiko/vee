@@ -171,9 +171,16 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
   # kill the context. virglrenderer-keep-failed-pipelines.patch keeps an empty
   # object for each failed pipeline and drops the binds and draws that use it,
   # so the game loses those draws instead of its device.
+  #
+  # Under thermal pressure macOS moves the render server's work to the
+  # efficiency cores. virglrenderer-qos-boost.patch spawns the server and its
+  # context workers as a UI application, as taskpolicy -a does, with every
+  # thread at user-interactive QoS; VEE_QOS_BOOST=0 in QEMU's environment
+  # turns it off.
   VIRGL_PATCH_APPLIED=""
   for VIRGL_PATCH in "$SCRIPT_DIR/patches/virglrenderer-utm-resource-lookup-race.patch" \
-                     "$SCRIPT_DIR/patches/virglrenderer-keep-failed-pipelines.patch"; do
+                     "$SCRIPT_DIR/patches/virglrenderer-keep-failed-pipelines.patch" \
+                     "$SCRIPT_DIR/patches/virglrenderer-qos-boost.patch"; do
     [[ -f "$VIRGL_PATCH" ]] || continue
     echo "==> Applying $(basename "$VIRGL_PATCH") to virglrenderer"
     patch -d "$VIRGL_SRC" -p1 --no-backup-if-mismatch < "$VIRGL_PATCH"
@@ -292,6 +299,18 @@ if [[ -f "$SUBREGION_PATCH" ]]; then
   mkdir -p "$OUT"
   cp "$SUBREGION_PATCH" "$OUT/"
   SUBREGION_PATCHED=1
+fi
+
+# Under thermal pressure macOS moves low-QoS threads to the efficiency cores
+# and games drop to about 10 fps. Every QEMU thread, vCPUs and main loop
+# included, runs at user-interactive QoS; VEE_QOS_BOOST=0 turns it off.
+QOS_PATCH="$SCRIPT_DIR/patches/qemu-${QEMU_VERSION}-qos-boost.patch"
+if [[ -f "$QOS_PATCH" ]]; then
+  echo "==> Applying $(basename "$QOS_PATCH")"
+  patch -p1 --no-backup-if-mismatch < "$QOS_PATCH"
+  mkdir -p "$OUT"
+  cp "$QOS_PATCH" "$OUT/"
+  QOS_PATCHED=1
 fi
 
 # QEMU refuses a resource whose guest memory comes in more than 16384 pieces.
@@ -587,7 +606,7 @@ echo "==> Writing GPLv2 compliance files (COPYING + SOURCE.txt)"
 # carries exactly one source modification (the egl-helpers.c cast above) —
 # recorded in QEMU_PATCHES so SOURCE.txt discloses it, and published as a
 # patch-file asset (see PATCH_FILE above) on the release page.
-QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }${NOAPPNAP_PATCHED:+the App Nap opt-out patch (qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch on the release page); }${SUBREGION_PATCHED:+the HVF blob subregion patch (qemu-${QEMU_VERSION}-hvf-blob-subregion.patch on the release page); }${ENTRIES_PATCHED:+the backing entries patch (qemu-${QEMU_VERSION}-virtio-gpu-backing-entries.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
+QEMU_PATCHES="${VENUS_PATCHED:+the Venus blob-alignment patch (qemu-${QEMU_VERSION}-venus-blob-alignment.patch on the release page); }${PACING_PATCHED:+the display pacing patch (qemu-${QEMU_VERSION}-display-pacing.patch on the release page); }${NOAPPNAP_PATCHED:+the App Nap opt-out patch (qemu-${QEMU_VERSION}-cocoa-no-app-nap.patch on the release page); }${SUBREGION_PATCHED:+the HVF blob subregion patch (qemu-${QEMU_VERSION}-hvf-blob-subregion.patch on the release page); }${ENTRIES_PATCHED:+the backing entries patch (qemu-${QEMU_VERSION}-virtio-gpu-backing-entries.patch on the release page); }${QOS_PATCHED:+the QoS boost patch (qemu-${QEMU_VERSION}-qos-boost.patch on the release page); }one-line cast in ui/egl-helpers.c (EGLNativeDisplayType -> void* through uintptr_t, for ANGLE's int-typed native display on macOS), published as qemu-${QEMU_VERSION}-macos-egl-helpers.patch on the release page; links against virglrenderer 1.x + ANGLE (GLES->Metal) from the startergo Homebrew taps for accelerated virtio-gpu on macOS" \
 RELEASE_TAG="qemu-${QEMU_VERSION}-${VEE_SUFFIX}" \
   bash "$SCRIPT_DIR/qemu-bundle-license.sh" "$BUNDLE" "$WORK/qemu-${QEMU_VERSION}" "$QEMU_VERSION" \
     --target-list=aarch64-softmmu --enable-cocoa --enable-opengl --enable-virglrenderer \
