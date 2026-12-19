@@ -4,8 +4,9 @@ Under thermal pressure macOS moves the Venus render server's work to the
 efficiency cores. The server and every context worker it spawns now set
 QOS_CLASS_USER_INTERACTIVE on the main thread and on each thread started
 through thrd_create (ring, queue sync, fence and monitor threads), and
-both spawn sites give the child the application process type, which is
-what taskpolicy -a does; without it the threads stay at priority 31.
+both spawn sites give the child the application process type and the UI
+Darwin role, which is what taskpolicy -a does; without the role the
+threads stay at priority 31.
 VEE_QOS_BOOST=0 in QEMU's environment, which the server and its workers
 inherit, turns both off.
 
@@ -13,7 +14,7 @@ diff --git a/src/virgl_apple_qos.h b/src/virgl_apple_qos.h
 new file mode 100644
 --- /dev/null
 +++ b/src/virgl_apple_qos.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,44 @@
 +#ifndef VIRGL_APPLE_QOS_H
 +#define VIRGL_APPLE_QOS_H
 +
@@ -23,12 +24,15 @@ new file mode 100644
 +#include <pthread/qos.h>
 +#include <spawn.h>
 +#include <stdbool.h>
++#include <stdint.h>
 +#include <stdlib.h>
 +#include <string.h>
 +
 +#define VIRGL_POSIX_SPAWN_PROC_TYPE_APP_DEFAULT 0x00000100
++#define VIRGL_PRIO_DARWIN_ROLE_UI 0x2
 +
 +int posix_spawnattr_setprocesstype_np(posix_spawnattr_t *attr, const int type);
++int posix_spawnattr_set_darwin_role_np(const posix_spawnattr_t *attr, uint64_t role);
 +
 +static inline bool
 +virgl_apple_qos_enabled(void)
@@ -47,8 +51,10 @@ new file mode 100644
 +static inline void
 +virgl_apple_spawn_as_app(posix_spawnattr_t *attr)
 +{
-+   if (virgl_apple_qos_enabled())
-+      posix_spawnattr_setprocesstype_np(attr, VIRGL_POSIX_SPAWN_PROC_TYPE_APP_DEFAULT);
++   if (!virgl_apple_qos_enabled())
++      return;
++   posix_spawnattr_setprocesstype_np(attr, VIRGL_POSIX_SPAWN_PROC_TYPE_APP_DEFAULT);
++   posix_spawnattr_set_darwin_role_np(attr, VIRGL_PRIO_DARWIN_ROLE_UI);
 +}
 +
 +#endif

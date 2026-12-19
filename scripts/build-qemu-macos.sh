@@ -173,9 +173,10 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
   # so the game loses those draws instead of its device.
   #
   # Under thermal pressure macOS moves the render server's work to the
-  # efficiency cores. virglrenderer-qos-boost.patch runs the server and its
-  # context workers as an application, with every thread at user-interactive
-  # QoS; VEE_QOS_BOOST=0 in QEMU's environment turns it off.
+  # efficiency cores. virglrenderer-qos-boost.patch spawns the server and its
+  # context workers as a UI application, as taskpolicy -a does, with every
+  # thread at user-interactive QoS; VEE_QOS_BOOST=0 in QEMU's environment
+  # turns it off.
   VIRGL_PATCH_APPLIED=""
   for VIRGL_PATCH in "$SCRIPT_DIR/patches/virglrenderer-utm-resource-lookup-race.patch" \
                      "$SCRIPT_DIR/patches/virglrenderer-keep-failed-pipelines.patch" \
