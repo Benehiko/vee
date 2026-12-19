@@ -1,0 +1,56 @@
+Run QEMU's threads at QOS_CLASS_USER_INTERACTIVE on macOS
+
+Under thermal pressure macOS moves a process's work to the efficiency
+cores unless its threads ask for a high QoS class. Every QEMU thread
+starts in qemu_thread_start (the HVF vCPUs, the main loop thread that
+macOS QEMU runs beside the Cocoa UI thread, iothreads, the RCU and
+worker threads), and the main thread runs the constructor, so both set
+QOS_CLASS_USER_INTERACTIVE there. VEE_QOS_BOOST=0 in QEMU's environment
+turns it off.
+
+diff --git a/util/qemu-thread-posix.c b/util/qemu-thread-posix.c
+--- a/util/qemu-thread-posix.c
++++ b/util/qemu-thread-posix.c
+@@ -30,7 +30,21 @@
+ #ifndef PTHREAD_MAX_NAMELEN_NP
+ #define PTHREAD_MAX_NAMELEN_NP 16
+ #endif
+ 
++#ifdef __APPLE__
++#include <pthread/qos.h>
++
++static void qemu_thread_qos_boost(void)
++{
++    const char *v = getenv("VEE_QOS_BOOST");
++
++    if (v && strcmp(v, "0") == 0) {
++        return;
++    }
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++}
++#endif
++
+ static __thread char namebuf[PTHREAD_MAX_NAMELEN_NP];
+ 
+ static void __attribute__((__constructor__(QEMU_CONSTRUCTOR_EARLY)))
+@@ -50,7 +64,10 @@ qemu_thread_init(void)
+      * to ensure it only initializes the thread-local in the main
+      * thread
+      */
+     g_strlcpy(namebuf, "main", sizeof(namebuf));
++#ifdef __APPLE__
++    qemu_thread_qos_boost();
++#endif
+ }
+ 
+ static void error_exit(int err, const char *msg)
+@@ -391,6 +408,9 @@ static void *qemu_thread_start(void *args)
+     if (qemu_thread_args->name) {
+         qemu_thread_set_name(qemu_thread_args->name);
+     }
++#ifdef __APPLE__
++    qemu_thread_qos_boost();
++#endif
+     QEMU_TSAN_ANNOTATE_THREAD_NAME(qemu_thread_args->name);
+     g_free(qemu_thread_args->name);
+     g_free(qemu_thread_args);

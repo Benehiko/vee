@@ -1722,6 +1722,9 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 		return nil, nil, fmt.Errorf("GPU mode helios needs the qemu-helios QEMU fork: set qemu_binary in vm.yaml (vee config %s) — stock QEMU has no max_hostmem and cannot display the Helios scanout", cfg.Name)
 	}
 
+	if env := qosBoostEnv(cfg); len(env) > 0 {
+		opts = append(opts, qemu.WithEnv(env))
+	}
 	if len(cfg.QemuEnv) > 0 {
 		if err := ValidateQemuEnv(cfg.QemuEnv); err != nil {
 			return nil, nil, err

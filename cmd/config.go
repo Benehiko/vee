@@ -33,6 +33,7 @@ var (
 	configFullScreen   bool
 	configGameMode     bool
 	configGamepad      bool
+	configQoSBoost     bool
 )
 
 // configOption is one setting vee config can change without the TUI.
@@ -136,6 +137,11 @@ var configOptions = []configOption{
 		flags:  []string{"game-mode"},
 		change: always(func() vm.ConfigChange { return vm.SetGameMode(configGameMode) }),
 		done:   func(cfg *vm.VMConfig) string { return "game mode turned " + onOff(cfg.GPU.GameMode) },
+	},
+	{
+		flags:  []string{"qos-boost"},
+		change: always(func() vm.ConfigChange { return vm.SetQoSBoost(configQoSBoost) }),
+		done:   func(cfg *vm.VMConfig) string { return "QoS boost turned " + onOff(!cfg.NoQoSBoost) },
 	},
 	{
 		flags:  []string{"audio"},
@@ -256,6 +262,7 @@ that also reach a running VM: --gamepad, and --ssh-port on user-mode NAT.`,
 func init() {
 	configCmd.Flags().BoolVar(&configFullScreen, "full-screen", false, "Open the VM window in full screen (--full-screen=false for a normal window); the guest desktop takes the screen's resolution. Applies on the next start")
 	configCmd.Flags().BoolVar(&configGameMode, "game-mode", false, "Have macOS treat the VM as a game, so Game Mode gives it first claim on the CPU and GPU while its window is in full screen (--game-mode=false turns it off); macOS only, applies on the next start")
+	configCmd.Flags().BoolVar(&configQoSBoost, "qos-boost", true, "Run QEMU and the render server at user-interactive QoS, so macOS keeps them on the performance cores under thermal pressure (--qos-boost=false turns it off); needs vee's macOS QEMU bundle, applies on the next start")
 	configCmd.Flags().StringVar(&configPointer, "pointer", "", "Set the guest pointing device for a virtio-GPU VM: tablet (absolute, desktop default) or mouse (relative, for pointer-locked games); applies on the next start")
 	configCmd.Flags().BoolVar(&configAudio, "audio", false, "Turn the guest sound card on or off, e.g. --audio or --audio=false; it plays through the host (Core Audio on macOS), output only; applies on the next start")
 	configCmd.Flags().BoolVar(&configClipboard, "clipboard", true, "Share the host clipboard (text) with a windowed guest on macOS, or stop with --clipboard=false; applies on the next start")

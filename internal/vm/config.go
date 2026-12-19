@@ -353,6 +353,7 @@ type VMConfig struct {
 	// NoClipboard keeps the host clipboard out of the guest. vee shares it by
 	// default with windowed QEMU guests on macOS.
 	NoClipboard bool `yaml:"no_clipboard,omitempty" json:"no_clipboard,omitempty"`
+	NoQoSBoost  bool `yaml:"no_qos_boost,omitempty" json:"no_qos_boost,omitempty"`
 	// Gamepad bridges the game controller connected to the Mac into the guest
 	// for as long as the VM runs. macOS hosts and Linux guests only.
 	Gamepad bool `yaml:"gamepad,omitempty" json:"gamepad,omitempty"`

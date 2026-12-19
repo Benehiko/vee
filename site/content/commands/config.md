@@ -34,6 +34,9 @@ vee config myvm --full-screen
 # Have macOS treat the VM as a game, so Game Mode turns on in full screen (macOS only)
 vee config myvm --game-mode
 
+# Leave QEMU's threads at their default priority, without vee's QoS boost (--qos-boost turns it back on)
+vee config myvm --qos-boost=false
+
 # Stop sharing the Mac's clipboard with the VM (--clipboard shares it again)
 vee config myvm --clipboard=false
 
