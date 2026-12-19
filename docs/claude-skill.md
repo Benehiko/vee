@@ -74,7 +74,36 @@ The skill assumes:
 - Claude Code with Bash access, since the skill drives the CLI through shell
   commands.
 
+## alki
+
+The repository also carries the skill for the alki coding agent:
+
+- `.alki/skills/vee-vm.lua` is the same skill, converted from `SKILL.md`. It
+  records the source file and its hash, so alki's `/skills` shows it as
+  `stale` when `SKILL.md` changes.
+- `.alki/vee.lua` lets alki run `~/.vee/bin/vee` with access to `~/.vee`,
+  and lets it read `~/.vee/vms` and `~/.vee/config.yaml` directly.
+  - Without asking: `ssh <vm> -- <command>` and the commands that only read:
+    `list`, `status`, `ip`, `ports`, `logs`, `wait`, `screenshot`, `check`,
+    `network`, `view`, `tunnel`, `cp` from a guest to the host,
+    `qmp <vm> query-*`, `helios status`/`verify`,
+    `debug trace`/`report`/`crashes`, `gpu list`/`status` and
+    `mirror status`.
+  - Asks each time: everything that writes or deletes, such as `create`,
+    `delete`, `stop`, `cp` into a guest, `config` with flags, other `qmp`
+    commands and `pull`.
+  - Refuses: the interactive commands (bare `vee`, `dashboard`, `monitor`,
+    `mcp`, `create` without a template, `ssh` without a command, `config`
+    without flags) and `start`. alki stops every process a command leaves
+    running, so a VM started through alki would die when `vee start`
+    returns; start VMs from your own terminal.
+
+alki asks you to approve each file once, and again whenever it changes.
+
 ## Editing the skill
+
+When `SKILL.md` changes, update `.alki/skills/vee-vm.lua` to match and copy
+the new hash that alki's `/skills` shows into its `source.sha256`.
 
 Keep the frontmatter `name` equal to the directory name. The `description`
 is what Claude matches against, so state the trigger conditions there, not
