@@ -42,7 +42,13 @@ func (m *Manager) clipboardOptions(ctx context.Context, cfg *VMConfig, binary st
 	if !sharesClipboard(cfg, platform.HostOS()) {
 		return nil
 	}
-	if !qemu.SupportsClipboard(ctx, binary) {
+	ok, err := qemu.SupportsClipboard(ctx, binary)
+	if err != nil {
+		m.provider.Logger().Warn("could not check this QEMU for qemu-vdagent, so the VM starts without a shared clipboard",
+			zap.String("vm", cfg.Name), zap.String("qemu", binary), zap.Error(err))
+		return nil
+	}
+	if !ok {
 		m.provider.Logger().Warn("this QEMU has no qemu-vdagent, so the VM starts without a shared clipboard",
 			zap.String("vm", cfg.Name), zap.String("qemu", binary))
 		return nil

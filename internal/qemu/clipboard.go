@@ -2,6 +2,8 @@ package qemu
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
@@ -33,17 +35,30 @@ func WithClipboard() QemuOptions {
 	}
 }
 
+const clipboardProbeTimeout = time.Minute
+
 // SupportsClipboard reports whether the QEMU binary has the qemu-vdagent
 // chardev, which exists only in builds that found the spice-protocol headers.
-// QEMU refuses to start on a chardev it does not know.
-func SupportsClipboard(ctx context.Context, binary string) bool {
+// QEMU refuses to start on a chardev it does not know. An error means the
+// binary could not be asked, not that it lacks the chardev.
+func SupportsClipboard(ctx context.Context, binary string) (bool, error) {
+	return supportsClipboard(ctx, binary, clipboardProbeTimeout)
+}
+
+func supportsClipboard(ctx context.Context, binary string, timeout time.Duration) (bool, error) {
 	if binary == "" {
-		return false
+		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, binary, "-machine", "none", "-chardev", "help").CombinedOutput() //nolint:gosec // binary is the QEMU vee is about to start.
-	return err == nil && listsVDAgent(string(out))
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return false, fmt.Errorf("%s -chardev help did not finish within %s", binary, timeout)
+	}
+	if err != nil {
+		return false, fmt.Errorf("%s -chardev help: %w", binary, err)
+	}
+	return listsVDAgent(string(out)), nil
 }
 
 func listsVDAgent(chardevHelp string) bool {
