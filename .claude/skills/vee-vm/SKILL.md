@@ -97,7 +97,7 @@ Real Windows COM (INetworkListManager etc.) works in the VM, which suits code pa
 ## Logs and crashes
 
 ```sh
-vee logs <vm>                  # qemu.log (vz-helper.log for vz guests); -f follows
+vee logs <vm> -n 300           # end of qemu.log (vz-helper.log for vz guests); -f follows. The log keeps every boot up to 16 MiB, so always pass -n
 vee logs <vm> --journal        # guest systemd journal; --kernel for kernel messages only
 vee debug crashes <vm>         # core dumps, kernel errors, Proton logs, macOS crash reports (--since 24h)
 ```
@@ -118,7 +118,7 @@ vee start <vm>         # boots and waits for SSH
 
 ## Gotchas
 
-- **SPICE is unavailable on macOS QEMU builds.** They ship without spice-server (`-spice: invalid option`), and a `spice:` block in a VM's config makes every start die instantly (vee misreads it as "install pass finished; powered off"; check `vee logs <vm>`). For remote display use guest-side VNC instead: GNOME on Xorg (`WaylandEnable=false` in /etc/gdm/custom.conf plus `gnome-session-xsession` and `xorg-x11-server-Xorg` on Fedora) and `x11vnc -display :0 -auth /run/user/1000/gdm/Xauthority -localhost -rfbauth ~/.vnc/passwd` as a user unit, then `vee ssh -f -N -L 5900:127.0.0.1:5900 <vm>` and connect with macOS Screen Sharing (`open vnc://127.0.0.1:5900`). Bonus: the Xorg session also makes xdotool automation work.
+- **SPICE is unavailable on macOS QEMU builds.** They ship without spice-server (`-spice: invalid option`), and a `spice:` block in a VM's config makes every start die instantly (vee misreads it as "install pass finished; powered off"; check `vee logs <vm> -n 100`). For remote display use guest-side VNC instead: GNOME on Xorg (`WaylandEnable=false` in /etc/gdm/custom.conf plus `gnome-session-xsession` and `xorg-x11-server-Xorg` on Fedora) and `x11vnc -display :0 -auth /run/user/1000/gdm/Xauthority -localhost -rfbauth ~/.vnc/passwd` as a user unit, then `vee ssh -f -N -L 5900:127.0.0.1:5900 <vm>` and connect with macOS Screen Sharing (`open vnc://127.0.0.1:5900`). Bonus: the Xorg session also makes xdotool automation work.
 - **Never `sudo reboot` inside a guest.** QEMU does not restart it: the VM wedges ("Display output is not active", ssh connection reset, `vee status` stuck in "Init"). Power-cycle with `vee stop <vm>` and `vee start <vm>` instead.
 - **`vee wait` returns before first-boot provisioning finishes** (SSH comes up mid-cloud-init). On desktop-template guests the GUI (graphical.target/GDM) becomes default only after provisioning, so gnome-shell is not running yet. Gate on `vee wait <vm> --cloud-init`, then power-cycle to boot into the GUI.
 - Desktop-template GDM autologin sessions can sit **locked** (black screenshot, `loginctl show-session <N> -p LockedHint` = yes): `sudo loginctl unlock-session <N>`. Screenshots can still come back black after that (compositor/virtio-gpu presentation issue). Drive the app under test via its API or logs instead of pixels where possible.

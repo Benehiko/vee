@@ -36,6 +36,7 @@ directory.)
 
 Examples:
   vee logs myvm                   — QEMU process log
+  vee logs myvm -n 200            — its last 200 lines
   vee logs myvm -f                — follow QEMU log
   vee logs myvm --journal         — guest systemd journal
   vee logs myvm --journal -f      — follow guest journal
@@ -71,6 +72,11 @@ func runProcessLog(cmd *cobra.Command, name string) error {
 	}
 	defer func() { _ = f.Close() }()
 
+	if logsLines > 0 {
+		if err := seekLastLines(f, logsLines); err != nil {
+			return err
+		}
+	}
 	if _, err := io.Copy(os.Stdout, f); err != nil {
 		return err
 	}
@@ -91,6 +97,46 @@ func runProcessLog(cmd *cobra.Command, name string) error {
 	}
 }
 
+const tailChunk = 64 << 10
+
+func seekLastLines(f *os.File, n int) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	end := info.Size()
+	if end > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, end-1); err != nil {
+			return err
+		}
+		if last[0] == '\n' {
+			end--
+		}
+	}
+	buf := make([]byte, tailChunk)
+	found := 0
+	for pos := end; pos > 0; {
+		size := min(int64(tailChunk), pos)
+		pos -= size
+		if _, err := f.ReadAt(buf[:size], pos); err != nil {
+			return err
+		}
+		for i := size - 1; i >= 0; i-- {
+			if buf[i] != '\n' {
+				continue
+			}
+			found++
+			if found == n {
+				_, err := f.Seek(pos+i+1, io.SeekStart)
+				return err
+			}
+		}
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	return err
+}
+
 func runJournalLogs(cmd *cobra.Command, name string) error {
 	dir := filepath.Join(prov.Config().StoragePath, name, "journal")
 	return journal.Tail(cmd.Context(), dir, journal.TailOptions{
@@ -104,5 +150,5 @@ func init() {
 	logsCmd.Flags().BoolVarP(&logsFollow, "follow", "f", false, "Follow log output (like tail -f)")
 	logsCmd.Flags().BoolVar(&logsJournal, "journal", false, "Stream guest systemd journal (requires gaming-arch VM with journal-upload)")
 	logsCmd.Flags().BoolVar(&logsKernel, "kernel", false, "Filter to kernel messages only (implies --journal)")
-	logsCmd.Flags().IntVar(&logsLines, "lines", 0, "Show last N journal lines (0 = all; only applies with --journal)")
+	logsCmd.Flags().IntVarP(&logsLines, "lines", "n", 0, "Show only the last N lines (0 = all), then follow from there with -f")
 }
