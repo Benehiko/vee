@@ -51,7 +51,7 @@ VM configs live in ~/.vee/vee.db, not in files; vee status <vm> shows the essent
    vee ssh <vm> -- sh -c 'docker run --rm -v "$HOME/myrepo:/src" -w /src -v gocache:/root/.cache/go-build golang:1.27 go test -count=1 -run "<Test>" ./<pkg>/'
    Windows: cross-compile on the host with run_toolchain (`go test -c -o x.exe ./pkg/` with env GOOS=windows GOARCH=arm64), vee cp x.exe mywin:, then vee ssh mywin -- x.exe -test.run <Test> -test.v -test.count=1 -test.timeout 180s. No race detector on windows/arm64. Real Windows COM works in the VM.
 
-7. Diagnose. `vee logs <vm>` prints qemu.log (vz-helper.log for vz guests); --journal the guest systemd journal, --kernel kernel messages only. `vee debug crashes <vm>` collects core dumps, kernel errors, Proton and macOS crash reports. Never pass -f to logs: it follows forever.
+7. Diagnose. `vee logs <vm> -n 300` prints the end of qemu.log (vz-helper.log for vz guests). Always pass -n: the log keeps every boot up to 16 MiB, more than run_program returns, so without it you see a cut-off middle instead of the end. Each boot starts with a line `=== boot on <time> ===`. --journal the guest systemd journal, --kernel kernel messages only. `vee debug crashes <vm>` collects core dumps, kernel errors, Proton and macOS crash reports. Never pass -f to logs: it follows forever.
 
 8. Power-cycle with `vee stop <vm>` then `vee start <vm>`; never reboot from inside a guest. `vee stop <vm> --force` (asks) only when a graceful stop wedged.
 
@@ -65,7 +65,7 @@ Read section "gotchas" before trusting a result from a QEMU guest, "gui" for scr
 - vee wait returns before first-boot provisioning finishes; SSH comes up mid-cloud-init. Gate on vee wait <vm> --cloud-init. Desktop guests boot into the GUI only after provisioning, so power-cycle once it is done.
 - Do not restart the vee daemon while VMs run. It can treat the restart as a host shutdown and gracefully stop every running VM, corrupting one mid-install. The daemon reads ~/.vee/config.yaml only at startup.
 - A running VM keeps the QEMU bundle it started with; stop and start it after updating vee.
-- SPICE is unavailable on macOS QEMU builds (no spice-server, "-spice: invalid option"). A spice: block in a VM's config makes every start die at once, which vee misreads as "install pass finished; powered off"; check vee logs <vm>.
+- SPICE is unavailable on macOS QEMU builds (no spice-server, "-spice: invalid option"). A spice: block in a VM's config makes every start die at once, which vee misreads as "install pass finished; powered off"; check vee logs <vm> -n 100.
 - Go post-quantum TLS handshakes can hang under QEMU user-mode (slirp) networking. Set GODEBUG=tlsmlkem=0 for network-heavy Go programs in the guest.
 ]],
     gui = [[
