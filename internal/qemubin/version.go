@@ -23,7 +23,13 @@ import "github.com/Benehiko/vee/internal/platform"
 // atomics, indirect-count draws, color depth images and a depth-clip extension
 // in MoltenVK), compiles shaders faster, includes the qemu-vdagent chardev for
 // the shared clipboard, and accepts resources in fragmented guest memory.
-const PinnedVersion = "qemu-11.1.4-vee6"
+// vee7 keeps games running when Metal rejects a shader or a pipeline (compute
+// shaders are retried without Metal's optimizer, and the draws of a failed
+// pipeline are dropped), passes gl_DrawID to vertex shaders, keeps garbage
+// dispatch sizes from hanging the GPU, and runs QEMU and the render server at
+// user-interactive QoS, so macOS moves them back to the performance cores
+// under thermal pressure.
+const PinnedVersion = "qemu-11.1.4-vee7"
 
 // releaseBaseURL is the GitHub Releases download base for vee-qemu assets.
 const releaseBaseURL = "https://github.com/Benehiko/vee/releases/download"
@@ -32,14 +38,14 @@ const releaseBaseURL = "https://github.com/Benehiko/vee/releases/download"
 // Populated when a release is built. An empty string means no asset is
 // published for that platform yet, so Ensure falls back to a system QEMU.
 //
-// These are the SHA-256 sums of the qemu-11.1.4-vee6 release assets. Each
+// These are the SHA-256 sums of the qemu-11.1.4-vee7 release assets. Each
 // bundle ships the QEMU binary plus the edk2/OVMF firmware under share/qemu, so
 // with a managed bundle vee needs neither a system QEMU nor an OVMF package.
 var Checksums = map[string]string{
-	"linux-amd64":   "50d0f0b34fc6e9412087345bffee2348e62798aa1e065122724404162db5c1eb",
-	"linux-arm64":   "69256cc910c34252c4cde51eff76db87d3e3bb3f1724367c6e808fc81f918871",
-	"darwin-arm64":  "741a6333cda6ca747ca180fa5d19ba30ec9cd11fe43145de3c36a5c66f915bbf",
-	"windows-amd64": "fac93f9f24834d2b29ea65681fdf4d376eaea95025057dd365e9bd7ba1c0580c",
+	"linux-amd64":   "a6dee3975f6f28215c788d339dc0fa014ccf0b47ede65e0c66b98250ad98551d",
+	"linux-arm64":   "ec19bb189b1559eab89e6e8dd27a5b330cb21bc855ba95077d6ccc4e8db11301",
+	"darwin-arm64":  "316eee6b97b65fb95890b0772af814ea492c8c6305e5c1b8458cba38cba27082",
+	"windows-amd64": "0afdd4f5a7607a5d2ed84c18bd9cff217ed777577e51afb838127d88f31ae8d1",
 }
 
 // AssetName returns the release asset filename for the given os/arch pair. The
