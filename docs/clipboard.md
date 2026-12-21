@@ -28,7 +28,8 @@ vee config mydesk --clipboard          # on again
 ```
 
 QEMU fixes its devices at launch, so the change applies the next time the VM
-starts. In `vm.yaml` the setting is `no_clipboard: true`.
+starts. In the VM's config (`vee config <vm> --export`) the setting is
+`no_clipboard: true`.
 
 ## How it works
 

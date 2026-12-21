@@ -14,7 +14,7 @@ the VM configuration to point at the new location. This is useful for moving a
 single VM onto a faster device (e.g. an NVMe drive) without changing the global
 `storage_path` for every VM.
 
-Only the boot disk image moves. The rest of the VM's files — `vm.yaml`, logs,
+Only the boot disk image moves. The rest of the VM's files — logs,
 control sockets, UEFI vars and the cidata seed ISO — stay under
 `<storage_path>/<name>`. This matches how `vee create --boot-disk-path` places a
 new VM's disk.

@@ -32,9 +32,13 @@ Each template sets its own memory/CPU/disk defaults. Override any of them per VM
 vee create big --template devbox --memory 16G --cpus 8 --disk 100G
 ```
 
-## vm.yaml
+## The VM's config
 
-Every VM's configuration is stored in `~/.vee/vms/<name>/vm.yaml`. You can edit it directly (or with [`vee config`]({{< relref "/commands/config" >}})) to change any setting after creation — see [vm.yaml]({{< relref "/advanced/vm-yaml" >}}).
+vee keeps every VM's configuration in its database. Change a setting after
+creation with [`vee config`]({{< relref "/commands/config" >}}), or export the
+whole config as YAML, edit it and import it again — see
+[VM config reference]({{< relref "/advanced/vm-yaml" >}}). A config looks like
+this:
 
 ```yaml
 name: myvm

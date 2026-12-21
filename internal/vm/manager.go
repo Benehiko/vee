@@ -1671,7 +1671,7 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 	// directly — refuse rather than booting from disk with the fields
 	// silently ignored (issue #129 wires them for the vz backend only).
 	if cfg.Kernel != "" || cfg.Cmdline != "" || cfg.Initrd != "" {
-		return nil, nil, fmt.Errorf("direct-kernel boot (kernel/cmdline/initrd) is wired only for the vz backend — remove the fields from vm.yaml or set backend: vz")
+		return nil, nil, fmt.Errorf("direct-kernel boot (kernel/cmdline/initrd) is wired only for the vz backend — remove the fields from the VM's config (vee config %s --export, then --import)", cfg.Name)
 	}
 	machine, err := qemu.NewEmptyMachine(m.provider)
 	if err != nil {
@@ -1719,7 +1719,7 @@ func (m *Manager) buildMachine(ctx context.Context, cfg *VMConfig) (*qemu.BaseMa
 			zap.String("vm", cfg.Name),
 			zap.String("qemu", cfg.QemuBinary))
 	case cfg.GPU.Mode == GPUHelios:
-		return nil, nil, fmt.Errorf("GPU mode helios needs the qemu-helios QEMU fork: set qemu_binary in vm.yaml (vee config %s) — stock QEMU has no max_hostmem and cannot display the Helios scanout", cfg.Name)
+		return nil, nil, fmt.Errorf("GPU mode helios needs the qemu-helios QEMU fork: set it with vee config %s --qemu-binary — stock QEMU has no max_hostmem and cannot display the Helios scanout", cfg.Name)
 	}
 
 	if env := qosBoostEnv(cfg); len(env) > 0 {

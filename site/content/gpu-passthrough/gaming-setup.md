@@ -24,7 +24,11 @@ vee gpu bind 0000:08:00.0
 vee gpu bind 0000:08:00.1   # GPU audio — must be bound together
 ```
 
-## vm.yaml
+## The VM's config
+
+Set these fields with `vee config <vm> --export`, an edit, and
+`vee config <vm> --import` (see the
+[VM config reference]({{< relref "/advanced/vm-yaml" >}})):
 
 ```yaml
 gpu:
@@ -150,7 +154,7 @@ sudo apt install qemu-guest-agent
 ```
 
 The agent is socket-activated and starts automatically when the VM is launched
-with `guest_agent: true` in `vm.yaml`. No manual `systemctl enable` is needed.
+with `guest_agent: true` in the VM's config. No manual `systemctl enable` is needed.
 
 ## Connecting with Moonlight
 

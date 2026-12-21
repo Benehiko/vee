@@ -14,7 +14,7 @@ Pushing the mount into the guest with a systemd `.automount` unit makes the fail
 
 `Source.Plan(distro, secrets)` is a pure function that returns a `media.Patch` — a bag of `VirtiofsMount`, `DiskConfig`, `ExtraDevices`, `Packages`, `RunCmds`, and `WriteFiles` fragments that the caller merges into the target `VMConfig` and `CloudInitConfig`. Multiple `Source`s combine cleanly: their patches are concatenated in order.
 
-`Plan` does no I/O and never mutates the caller's config. Secrets (currently just SMB passwords) are surfaced to the caller as `PendingPrompt` values; the caller collects them from the terminal and re-invokes `Plan` with a `secrets` map keyed by `PendingPrompt.Key`. Secrets are never persisted in `vm.yaml`; they are written into the cloud-init cidata ISO on first boot only.
+`Plan` does no I/O and never mutates the caller's config. Secrets (currently just SMB passwords) are surfaced to the caller as `PendingPrompt` values; the caller collects them from the terminal and re-invokes `Plan` with a `secrets` map keyed by `PendingPrompt.Key`. Secrets are never saved in the VM's config; they are written into the cloud-init cidata ISO on first boot only.
 
 ## Per-kind behaviour
 

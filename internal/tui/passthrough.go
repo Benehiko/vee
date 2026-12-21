@@ -318,7 +318,7 @@ func (m configModel) View() string {
 		switch {
 		case m.gpuErr != "":
 			sb.WriteString(styleWizErr.Render("  "+m.gpuErr) + "\n")
-			sb.WriteString(styleWizDim.Render("  (no GPU selected — edit pci_addr in vm.yaml later)") + "\n")
+			sb.WriteString(styleWizDim.Render("  (no GPU selected — set pci_addr later with vee config --export and --import)") + "\n")
 		case len(m.gpuDevices) == 0:
 			sb.WriteString(styleWizDim.Render("  No GPUs found in IOMMU groups") + "\n")
 		default:

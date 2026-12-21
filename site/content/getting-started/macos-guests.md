@@ -102,7 +102,7 @@ macos:
   screen_sharing_grant_pending: true   # vee still owes this guest its Screen Sharing grants
 ```
 
-vee raises a guest's CPU count and memory to `min_cpus` / `min_memory_bytes` — both when the config is written and again at every start, since a guest below its restore image's requirements will not boot. Your `vm.yaml` is left as you wrote it; the clamp is applied to what the VM is actually given.
+vee raises a guest's CPU count and memory to `min_cpus` / `min_memory_bytes` — both when the config is written and again at every start, since a guest below its restore image's requirements will not boot. The saved config keeps the values you set; the clamp is applied to what the VM is actually given.
 
 The helper is ad-hoc codesigned with `com.apple.security.virtualization`, which macOS honours without a paid Apple Developer account. If you downloaded the release tarball with a browser, macOS quarantines the helper, which Gatekeeper would then refuse to run; vee clears that flag (re-signing only if the signature is missing the entitlement) every time it resolves the helper, so the restore and start paths are both covered.
 

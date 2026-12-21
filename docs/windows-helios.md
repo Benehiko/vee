@@ -151,8 +151,9 @@ vee view wintest                     # the desktop, over VNC
 
 The same settings exist on the MCP `vm_create` tool (`gpu_mode`,
 `helios_setup`, `qemu_binary`, `qemu_env`, `vnc`, `render_node`,
-`helios_bootstrap_vga`), and in `vm.yaml` afterwards (`qemu_binary`,
-`qemu_env`, `gpu.host_mem`, `gpu.vnc`, `gpu.render_node`).
+`helios_bootstrap_vga`), and in the VM's config afterwards (`qemu_binary`,
+`qemu_env`, `gpu.host_mem`, `gpu.vnc`, `gpu.render_node`), which
+`vee config <vm> --export` and `--import` edit.
 To point an existing VM at a different build of the fork, run
 `vee config <vm> --qemu-binary <path>`; it applies on the next start.
 
@@ -273,13 +274,14 @@ Observed on this stack:
   is not the Helios fork.
 - **QEMU exits immediately mentioning virglrenderer or the render server.**
   The fork is loading the system virglrenderer. Set `LD_LIBRARY_PATH` and
-  `RENDER_SERVER_EXEC_PATH` with `--qemu-env` (or `qemu_env` in `vm.yaml`).
+  `RENDER_SERVER_EXEC_PATH` with `vee config <vm> --qemu-env`.
   `vee logs wintest` shows QEMU's stderr.
 - **Provisioning `failed`.** Read `C:\vee-helios.log` (vee's watch task),
   `C:\ProgramData\vee\helios\setup.log` (the installer), and
   `C:\vee-guest-setup.log` (first-logon script). A `Secure Boot is enabled`
   error means the VM was booted with secboot firmware. Check
-  `uefi.code_path` in `vm.yaml` points at the plain `OVMF_CODE` build.
+  that `uefi.code_path` in the VM's config (`vee config <vm> --export`) points
+  at the plain `OVMF_CODE` build.
 - **Stuck in a restart-required status.** The watch task never reboots twice for
   the same status. Check Helios' `HeliosGraphicsProvisioning` task in Task
   Scheduler, and reboot once manually (`vee ssh wintest -- shutdown /r /t 0`).

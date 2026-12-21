@@ -20,8 +20,10 @@ iso_cache_path: /mnt/bigdisk/vee/iso   # downloaded ISOs / cloud images
 ```
 
 - **`storage_path`** — parent directory for every VM. Each VM gets its own
-  subdirectory (`<storage_path>/<name>/`) containing its `qcow2` disk(s),
-  `vm.yaml`, logs, and cloud-init `cidata.iso`. Default: `~/.vee/vms`.
+  subdirectory (`<storage_path>/<name>/`) containing its `qcow2` disk(s), logs,
+  and cloud-init `cidata.iso`. Default: `~/.vee/vms`. VM configs live in vee's
+  database, `~/.vee/vee.db`, whatever `storage_path` says; edit them with
+  `vee config` (see [Editing a VM's config](#editing-a-vms-config)).
 - **`iso_cache_path`** — where `vee pull` downloads and caches installer ISOs and
   cloud base images so later VMs reuse them instead of re-downloading. Default:
   `~/.vee/iso`.
@@ -54,6 +56,25 @@ already on disk. To relocate an existing setup:
 The image cache (`iso_cache_path`) can also simply be re-downloaded with
 `vee pull` if you would rather not move it.
 
+## Editing a VM's config
+
+vee keeps every VM's configuration in its database, `~/.vee/vee.db`, not in a
+file in the VM's directory. `vee config <name>` changes the common settings,
+with a TUI or options such as `--memory`. For any other field, export the config
+as YAML, edit it, and import it again:
+
+```sh
+vee config myvm --export > myvm.yaml
+vee config myvm --import myvm.yaml      # or: ... | vee config myvm --import -
+```
+
+The change takes effect the next time the VM starts. `--import` replaces the
+whole config, and refuses a file with an unknown key, another VM's `name`, or a
+different `backend`. The export can hold secrets such as a TrueNAS API key, so
+keep the file private. The
+[VM config reference](https://vee.benehiko.com/advanced/vm-yaml/) lists every
+field.
+
 ## Per-VM boot disk location
 
 `storage_path` moves *every* VM. To place just one VM's boot disk elsewhere — for
@@ -67,12 +88,12 @@ vee create win --template windows --boot-disk-path /mnt/nvme
 - The value is a **directory**. Vee keeps its generated disk filename inside it,
   so the boot disk lands at `/mnt/nvme/disk-win-<size>.qcow2`. The directory is
   created on demand.
-- Only the **boot disk image** moves. The rest of the VM directory (`vm.yaml`,
-  `state.json`, logs, control sockets, UEFI `OVMF_VARS.fd`, the cloud-init
-  `cidata.iso`) stays under `<storage_path>/<name>/`. This is the same split that
-  already applies to raw-device passthrough VMs.
-- The resolved path is written into the VM's `vm.yaml`, so restarts, backups, and
-  QMP all use the new location.
+- Only the **boot disk image** moves. The rest of the VM directory (logs,
+  control sockets, UEFI `OVMF_VARS.fd`, the cloud-init `cidata.iso`) stays under
+  `<storage_path>/<name>/`. This is the same split that already applies to
+  raw-device passthrough VMs.
+- The resolved path is saved in the VM's config, so restarts, backups, and QMP
+  all use the new location.
 
 This is different from `--boot-disk`, which boots from a disk vee does not
 manage. If you pass `--boot-disk` there is no managed qcow2 image to relocate, so

@@ -54,7 +54,7 @@ func (m *Manager) buildVZMachine(ctx context.Context, cfg *VMConfig, recovery bo
 	// directly (vee start, daemon autostart) — refuse like ssh_port above
 	// rather than silently starting a guest that can never nest.
 	if cfg.Nested {
-		return nil, fmt.Errorf("the vz backend does not support nested virtualization: Virtualization.framework does not expose EL2 to its guests — remove nested from vm.yaml")
+		return nil, fmt.Errorf("the vz backend does not support nested virtualization: Virtualization.framework does not expose EL2 to its guests — remove nested from the VM's config (vee config %s --export, then --import)", cfg.Name)
 	}
 
 	// The NAT guest's IP is discovered by MAC, so the MAC must be stable.
@@ -110,7 +110,7 @@ func (m *Manager) buildVZMachine(ctx context.Context, cfg *VMConfig, recovery bo
 		// here directly — refuse rather than silently booting the macOS boot
 		// loader with the kernel: ignored.
 		if cfg.Kernel != "" || cfg.Cmdline != "" || cfg.Initrd != "" {
-			return nil, fmt.Errorf("direct-kernel boot (kernel/cmdline/initrd) is for Linux guests — a macos: guest boots through the macOS boot loader; remove the fields from vm.yaml")
+			return nil, fmt.Errorf("direct-kernel boot (kernel/cmdline/initrd) is for Linux guests — a macos: guest boots through the macOS boot loader; remove the fields from the VM's config (vee config %s --export, then --import)", cfg.Name)
 		}
 		auxPath := cfg.MacOS.AuxiliaryStorage
 		if auxPath != "" && !filepath.IsAbs(auxPath) {
@@ -167,7 +167,7 @@ func (m *Manager) buildVZMachine(ctx context.Context, cfg *VMConfig, recovery bo
 			}
 		} else {
 			if cfg.Cmdline != "" || cfg.Initrd != "" {
-				return nil, fmt.Errorf("cmdline / initrd only apply to a direct-kernel boot — set kernel: in vm.yaml too")
+				return nil, fmt.Errorf("cmdline / initrd only apply to a direct-kernel boot — set kernel: in the VM's config too")
 			}
 			spec.EFIVariableStore = vzhelper.EFIVariableStorePath(vmDir)
 		}
@@ -657,7 +657,7 @@ func (m *Manager) vzVsockControlSocket(name string) (string, error) {
 		return "", err
 	}
 	if !cfg.Vsock {
-		return "", fmt.Errorf("VM %q has no vsock device — set vsock: true in its vm.yaml and restart it", name)
+		return "", fmt.Errorf("VM %q has no vsock device — set vsock: true in its config (vee config %s --export, then --import) and restart it", name, name)
 	}
 	return sockPath, nil
 }

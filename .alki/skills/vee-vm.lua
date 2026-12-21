@@ -18,7 +18,7 @@ Run it with run_program, program "vee", args as a list, never through run_shell.
 - asks the user each time (writes or deletes): create, delete, stop, cp into a guest, config with flags, any other qmp command, pull, and every other subcommand. Do not retry or work around a refusal.
 - refused: plain vee, dashboard, monitor, mcp, create without --template, ssh without -- <command>, config without flags. These wait for a person at a terminal.
 - refused: start. alki stops every process a command leaves running, so a VM started through run_program dies the moment vee start returns. Ask the user to run vee start <vm> in their terminal, then use vee wait.
-VM configs live in ~/.vee/vee.db, not in files; vee status <vm> shows the essentials. ~/.vee/vms/<vm>/ holds the VM's logs (qemu.log, serial.log), readable with read_file.
+VM configs live in ~/.vee/vee.db, not in files. `vee config <vm> --export` prints the whole config as YAML and runs without asking; to change a field no vee config option covers, write the edited YAML to a file and run `vee config <vm> --import <file>`, which asks first and applies on the next start. ~/.vee/vms/<vm>/ holds the VM's logs (qemu.log, serial.log), readable with read_file.
 `vee <cmd> --help` is accurate when a flag is in doubt.
 
 1. Inventory. Run `vee list` (NAME TEMPLATE MEMORY CPUs STATUS PID SPICE). Reuse a stopped VM that fits rather than creating one. Leave VMs another session is using alone. `vee status <vm>` shows phase, uptime, ssh port and last panic line; `vee ip <vm>` the guest IP.

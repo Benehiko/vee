@@ -279,7 +279,8 @@ opt-in per VM:
 vee create dd --template devbox --nested
 ```
 
-or as `nested: true` in the VM's `vm.yaml`. vee appends `virtualization=on` to
+or as `nested: true` in the VM's config (`vee config <vm> --export`, then
+`--import`). vee appends `virtualization=on` to
 the aarch64 `virt` machine — under HVF paired with `kernel-irqchip=on`, because
 QEMU's HVF nested path only works with Apple's in-kernel vGIC (the userspace-GIC
 fallback has no EL2 timer emulation), plus `-boot menu=on,splash-time=0`,
@@ -362,7 +363,7 @@ stop then SIGKILL.
    A URL or local path pins a specific version; `vee pull macos` pre-fetches.
 2. **Install.** The helper runs `VZMacOSInstaller` against a fresh sparse raw
    disk, printing progress. CPU and memory are raised to the image's minimums,
-   which are then recorded in `vm.yaml` (`macos.min_cpus`,
+   which are then recorded in the VM's config (`macos.min_cpus`,
    `macos.min_memory_bytes`) and enforced on every later start.
 3. **Provision offline** (see below).
 4. **Run.** `vee start` spawns the helper; the control socket appearing is the
@@ -412,7 +413,8 @@ key.
 
 ### Host↔guest vsock channel
 
-Setting `vsock: true` in a guest's `vm.yaml` attaches a virtio-vsock device
+Setting `vsock: true` in a guest's config (`vee config <vm> --export`, then
+`--import`) attaches a virtio-vsock device
 (`VZVirtioSocketDevice`) to the VM — a private host↔guest channel that does
 not depend on the guest's NAT network: no default-gateway detection, no
 DHCP-lease matching, and no host TCP port exposed on the shared network. It is
@@ -494,7 +496,7 @@ access to a guest that no longer boots.
 Notes:
 
 - **One boot only.** The flag applies to the start that carried it; the next
-  `vee start` boots normally. Nothing is persisted in `vm.yaml`.
+  `vee start` boots normally. Nothing is saved in the VM's config.
 - **No SSH, no readiness wait.** recoveryOS runs no sshd, so vee skips the
   usual readiness spinner and tells you to use `vee view --native` instead.
   recoveryOS runs no Screen Sharing either, so the native display window (see

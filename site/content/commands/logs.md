@@ -26,4 +26,4 @@ For GPU passthrough VMs, VFIO errors appear here early in the boot sequence. Com
 vfio-pci 0000:08:00.0: Invalid PCI ROM header signature: expecting 0xaa55, got 0xffff
 ```
 
-→ Supply a VBIOS dump via `rom_file` in `vm.yaml`. See [GPU Passthrough]({{< relref "/gpu-passthrough/" >}}).
+→ Supply a VBIOS dump via `rom_file` in the VM's config. See [GPU Passthrough]({{< relref "/gpu-passthrough/" >}}).

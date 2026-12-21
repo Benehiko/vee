@@ -56,7 +56,7 @@ vee create win --template windows --boot-disk-path /mnt/nvme
 ```
 
 The value is a directory; vee keeps its generated disk filename inside it
-(`/mnt/nvme/disk-win-<size>.qcow2`) and persists the path in the VM's `vm.yaml`.
+(`/mnt/nvme/disk-win-<size>.qcow2`) and saves the path in the VM's config.
 Only the boot disk image moves — the VM's metadata, logs, and sockets stay under
 `<storage_path>/<name>/`. This differs from `--boot-disk`, which boots from a raw
 host block device via passthrough; with a raw `--boot-disk` there is no managed

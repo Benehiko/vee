@@ -24,6 +24,6 @@ vee create linux-gaming --template passthrough \
 
 ## Notes
 
-- This template does not use cloud-init. Set `ssh_user` in `vm.yaml` to your existing user on the drive.
+- This template does not use cloud-init. Set `ssh_user` in the VM's config to your existing user on the drive, with `vee config <vm> --export` and `--import` (see the [VM config reference]({{< relref "/advanced/vm-yaml" >}})).
 - The NVMe device is passed through as a raw block device. Ensure the host OS does not have it mounted.
 - For AMD GPU passthrough, see [AMD Navi ROM BAR quirk]({{< relref "/gpu-passthrough/amd-navi-quirk" >}}).

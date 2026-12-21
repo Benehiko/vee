@@ -63,7 +63,10 @@ sudo chmod u+s /usr/lib/qemu/qemu-bridge-helper
 
 ### Configure a VM to use bridge mode
 
-In `~/.vee/vms/<name>/vm.yaml`:
+For a new VM, `vee create --nic-mode bridge --nic-bridge br0` sets this up.
+For an existing one, run `vee config <name> --nic-mode bridge --nic-bridge br0`,
+or set the fields below with `vee config <name> --export` and `--import` (see
+the [VM config reference]({{< relref "/advanced/vm-yaml" >}})):
 
 ```yaml
 nic:

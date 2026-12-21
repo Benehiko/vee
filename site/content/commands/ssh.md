@@ -13,7 +13,7 @@ vee ssh [ssh flags] <name> [-- <remote command>]
 
 | Flag | Description |
 |------|-------------|
-| `--user`, `-u`, `-l` | SSH username (overrides `ssh_user` in `vm.yaml`) |
+| `--user`, `-u`, `-l` | SSH username (overrides `ssh_user` in the VM's config) |
 | `--identity`, `-i` | Path to SSH private key (defaults to `~/.vee/ssh/id_ed25519`) |
 | `--ssh-flag` | An extra flag to pass to `ssh` (repeatable) |
 
@@ -100,7 +100,7 @@ Otherwise vee resolves the VM's LAN address:
 The login account is resolved in order:
 
 1. `--user` / `-u` / `-l` on the command line
-2. `ssh_user` in `vm.yaml`
+2. `ssh_user` in the VM's config
 3. The cloud-init user created at build time (`cloud_init.user`)
 4. The distro image's default user (`cloud_init.default_user`) — templates
    that don't create a user (`docker`, `desktop`, `dns-sink`) inject the SSH
@@ -111,7 +111,7 @@ host username.
 
 ## SSH key
 
-vee generates an Ed25519 keypair at `~/.vee/ssh/id_ed25519` on first use and injects the public key via cloud-init. For bridge VMs without cloud-init, set `ssh_user` in `vm.yaml` and ensure the key is pre-installed in the guest.
+vee generates an Ed25519 keypair at `~/.vee/ssh/id_ed25519` on first use and injects the public key via cloud-init. For bridge VMs without cloud-init, set `ssh_user` in the VM's config ([VM config reference]({{< relref "/advanced/vm-yaml" >}})) and ensure the key is pre-installed in the guest.
 
 ## Examples
 

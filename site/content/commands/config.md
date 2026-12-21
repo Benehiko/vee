@@ -3,7 +3,8 @@ title: vee config
 weight: 130
 ---
 
-Edit an existing VM's configuration in an interactive TUI form and save it back to `vm.yaml`.
+Edit an existing VM's configuration in an interactive TUI form, with options,
+or by exporting it as YAML and importing an edited copy.
 
 ```
 vee config [name]
@@ -17,7 +18,11 @@ options as you like in one call: vee saves all of them, or none when one does
 not fit the VM.
 
 Changes take effect the next time the VM starts, except two that also reach a
-running VM: `--gamepad`, and `--ssh-port` on user-mode NAT. You can also edit `~/.vee/vms/<name>/vm.yaml` by hand — see [vm.yaml]({{< relref "/advanced/vm-yaml" >}}).
+running VM: `--gamepad`, and `--ssh-port` on user-mode NAT.
+
+For a field no option covers, `--export` prints the whole config as YAML and
+`--import` replaces it with an edited copy. See the
+[VM config reference]({{< relref "/advanced/vm-yaml" >}}) for every field.
 
 ## Examples
 
@@ -45,6 +50,10 @@ vee config myvm --gamepad
 
 # Change several settings at once
 vee config myvm --memory 16G --cpus 8 --audio --gamepad
+
+# Edit a field no option covers: export, edit, import (- reads standard input)
+vee config myvm --export > myvm.yaml
+vee config myvm --import myvm.yaml
 ```
 
 `vee config --help` lists every option.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -34,6 +35,8 @@ var (
 	configGameMode     bool
 	configGamepad      bool
 	configQoSBoost     bool
+	configExport       bool
+	configImport       string
 )
 
 // configOption is one setting vee config can change without the TUI.
@@ -223,11 +226,54 @@ func applyConfigOptions(ctx context.Context, out io.Writer, mgr *vm.Manager, nam
 	return errors.Join(errs...)
 }
 
+var configTransferFlags = []string{"export", "import"}
+
+func runConfigTransfer(cmd *cobra.Command, name string, withOptions bool) error {
+	switch {
+	case cmd.Flags().Changed("export") && cmd.Flags().Changed("import"):
+		return errors.New("--export and --import cannot be combined")
+	case cmd.Flags().Changed("export") && !configExport:
+		return errors.New("--export=false does nothing; leave it out")
+	case withOptions:
+		return errors.New("--export and --import cannot be combined with other options")
+	case name == "":
+		return errors.New("--export and --import need a VM name")
+	}
+	mgr := vm.NewManager(prov)
+	if configExport {
+		data, err := mgr.ExportConfig(name)
+		if err != nil {
+			return err
+		}
+		_, err = cmd.OutOrStdout().Write(data)
+		return err
+	}
+	data, err := readConfigFile(cmd.InOrStdin(), configImport)
+	if err != nil {
+		return err
+	}
+	if err := mgr.ImportConfig(name, data); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "imported; takes effect the next time %s starts\n", name)
+	return nil
+}
+
+func readConfigFile(stdin io.Reader, path string) ([]byte, error) {
+	if path == "" {
+		return nil, errors.New("--import needs a file, or - for standard input")
+	}
+	if path == "-" {
+		return io.ReadAll(stdin)
+	}
+	return os.ReadFile(path) //nolint:gosec // the user names the file to import.
+}
+
 var configCmd = &cobra.Command{
 	Use:               "config [name]",
 	Short:             "Edit an existing VM's configuration (TUI, or flags for scripted changes)",
 	ValidArgsFunction: completeVMNames,
-	Long: `Open a TUI form to edit a VM's configuration and save it to vm.yaml.
+	Long: `Open a TUI form to edit a VM's configuration and save it.
 
 If a VM name is supplied the editor opens immediately.
 If omitted, the VM list opens and you can navigate to the VM you want to edit.
@@ -235,9 +281,15 @@ If omitted, the VM list opens and you can navigate to the VM you want to edit.
 With any option below, vee makes the change directly and opens no TUI. Give as
 many options as you like in one call: vee saves all of them, or none when one
 does not fit the VM. Changes take effect on the VM's next start, except two
-that also reach a running VM: --gamepad, and --ssh-port on user-mode NAT.`,
-	Example: `  vee config mydesk --memory 16G --cpus 8 --audio --gamepad`,
-	Args:    cobra.MaximumNArgs(1),
+that also reach a running VM: --gamepad, and --ssh-port on user-mode NAT.
+
+For a setting no option covers, --export prints the VM's whole configuration
+as YAML, and --import replaces it with an edited copy. vee keeps configs in
+~/.vee/vee.db, so editing a file in the VM's directory changes nothing.`,
+	Example: `  vee config mydesk --memory 16G --cpus 8 --audio --gamepad
+  vee config mydesk --export > mydesk.yaml
+  vee config mydesk --import mydesk.yaml`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var asked []configOption
 		for _, o := range configOptions {
@@ -248,6 +300,9 @@ that also reach a running VM: --gamepad, and --ssh-port on user-mode NAT.`,
 		name := ""
 		if len(args) == 1 {
 			name = args[0]
+		}
+		if slices.ContainsFunc(configTransferFlags, cmd.Flags().Changed) {
+			return runConfigTransfer(cmd, name, len(asked) > 0)
 		}
 		if len(asked) == 0 {
 			return tui.RunConfigEditor(cmd.Context(), prov, name)
@@ -277,4 +332,6 @@ func init() {
 	configCmd.Flags().IntVar(&configCPUs, "cpus", 0, "Set the VM's vCPU count; applies on the next start")
 	configCmd.Flags().StringVar(&configNICMode, "nic-mode", "", "Set the VM's NIC mode: user or bridge; applies on the next start")
 	configCmd.Flags().StringVar(&configNICBridge, "nic-bridge", "", "Bridge interface when --nic-mode=bridge (default br0)")
+	configCmd.Flags().BoolVar(&configExport, "export", false, "Print the VM's whole configuration as YAML, to edit and give back with --import; it can include secrets such as a TrueNAS API key")
+	configCmd.Flags().StringVar(&configImport, "import", "", "Replace the VM's configuration with this YAML file (- reads standard input), as --export writes it; unknown keys are refused, and the change applies on the next start")
 }

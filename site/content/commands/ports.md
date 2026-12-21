@@ -9,7 +9,7 @@ List bound TCP ports inside a running VM using the QEMU guest agent.
 vee ports <name>
 ```
 
-Requires `qemu-guest-agent` installed inside the guest and `guest_agent: true` in `vm.yaml`.
+Requires `qemu-guest-agent` installed inside the guest and `guest_agent: true` in the VM's config ([VM config reference]({{< relref "/advanced/vm-yaml" >}})).
 
 ## Example
 
