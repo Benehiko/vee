@@ -15,8 +15,9 @@ same VM runs older DirectX games too.
 
 {{< hint type=important >}}
 The Force Unleashed 2 on stock Proton and Onimusha need vee 0.12.0 or later,
-which downloads the `qemu-11.1.4-vee6` bundle. Stop and start the VM after you
-update vee.
+which downloads the `qemu-11.1.4-vee6` bundle. vee 0.13.0 downloads
+`qemu-11.1.4-vee7`, which keeps games running when Metal cannot compile one of
+their shaders. Stop and start the VM after you update vee.
 {{< /hint >}}
 
 ## Star Wars: The Force Unleashed 2
@@ -74,10 +75,11 @@ vee config gamer --qemu-env MVK_CONFIG_FAST_MATH_ENABLED=0
 vee stop gamer && vee start gamer
 ```
 
-**The next QEMU bundle** adds four MoltenVK patches. In test builds with the same
-changes and extra diagnostics, the game loaded its save in two of three tries,
-averaged about 35 frames per second, and never hung the GPU. The third load did
-not finish. Expect these problems to remain:
+**vee 0.13.0** downloads `qemu-11.1.4-vee7`, which adds four MoltenVK patches
+for this game. In test builds with the same changes and extra diagnostics, the
+game loaded its save in two of three tries, averaged about 35 frames per
+second, and never hung the GPU. The third load did not finish. The released
+bundle has not run the game yet. Expect these problems to remain:
 
 - The game freezes while Metal compiles shaders, for up to 6 seconds at a time.
   Areas you have already visited should run more smoothly.

@@ -95,11 +95,13 @@ vee config mydesk --qemu-env-unset MVK_CONFIG_DEBUG
 | virglrenderer | [utmapp/virglrenderer](https://github.com/utmapp/virglrenderer) `macos-next`, built with `-Dvenus=true -Drender-server-worker=process` | Talks to the render server over a stream socket (macOS has no `AF_UNIX` `SOCK_SEQPACKET`), keeps kqueue descriptors blocking, emulates dma-buf export, and spawns a fresh worker process for each Venus context (fork and exec), which keeps contexts isolated and lets MoltenVK reach Metal's shader compiler service |
 | virglrenderer | `scripts/patches/virglrenderer-utm-resource-lookup-race.patch` | Reads a resource's table entry while still holding the resource lock. Without it, a ring thread can look up a resource while the context thread adds another and rehashes the table, and the context dies with `invalid res_id` or `failed to look up object`. Mesa's multi-ring Venus (24.2 and later) hits this often, because it creates and destroys a ring for each guest thread |
 | virglrenderer | `scripts/patches/virglrenderer-keep-failed-pipelines.patch` | Keeps the guest alive when MoltenVK fails to build a pipeline, for example one whose shader uses a 64-bit atomic add on a buffer. Mesa creates most pipelines without waiting for the answer, so it never learns of the failure and binds the pipeline anyway. Without the patch, that bind names an object the host never registered, and the guest loses its device (`vkCmdBindPipeline resulted in CS error` in `qemu.log`). With it, the host registers an empty pipeline, logs `vkCreateGraphicsPipelines failed` or `vkCreateComputePipelines failed` once for it, ignores binds of it, and drops the draws and dispatches that would use it until the command buffer binds a working pipeline. The game runs on with those draws missing |
+| virglrenderer | `scripts/patches/virglrenderer-qos-boost.patch` | Runs every thread of the render server and its context workers at user-interactive QoS, and spawns them as a UI application, as `taskpolicy -a` does. Under thermal pressure macOS moves lower-QoS threads to the efficiency cores and keeps them there; without the UI role the threads stay at priority 31. `VEE_QOS_BOOST=0` in QEMU's environment, which `vee config <vm> --qos-boost=false` sets, turns it off |
 | MoltenVK | [utmapp/MoltenVK](https://github.com/utmapp/MoltenVK) | Imports sync-file semaphores, which Venus needs to expose `VK_KHR_swapchain`, and adds geometry shaders and transform feedback |
 | QEMU | 11.1.4 plus `scripts/patches/qemu-11.1.4-venus-blob-alignment.patch` | Maps Venus blobs whose offsets are not host-page aligned, and adds the HVF `ipa-granule` option |
 | QEMU | `scripts/patches/qemu-11.1.4-display-pacing.patch` | Polls for completed GL fences every 1 ms instead of 10 ms (macOS has no eventfd, so this poll is the only way a GL fence reaches the guest), and redraws the window at the screen's refresh rate |
 | QEMU | `scripts/patches/qemu-11.1.4-cocoa-no-app-nap.patch` | Keeps App Nap from coalescing QEMU's timers once the window is in the background, which otherwise delays guest timer interrupts by up to 200 ms |
 | QEMU | `scripts/patches/qemu-11.1.4-hvf-blob-subregion.patch` | Maps Venus blobs into guest memory as subregions under HVF; a blob mapped in place with `MAP_FIXED` stays invisible to an HVF guest |
+| QEMU | `scripts/patches/qemu-11.1.4-qos-boost.patch` | Runs QEMU's main thread and every thread QEMU starts, the vCPUs and the main loop among them, at user-interactive QoS. The same switch as the render server's patch turns it off |
 | QEMU | `scripts/patches/qemu-11.1.4-virtio-gpu-backing-entries.patch` | Accepts up to 262144 pieces of guest memory for one resource instead of 16384. With fragmented guest memory a large texture upload exceeded the old limit, and the program that sent it lost its GL context; KDE then showed no wallpaper or panel after login |
 | SPIRV-Cross | [utmapp/SPIRV-Cross](https://github.com/utmapp/SPIRV-Cross) at the revision MoltenVK pins, plus `scripts/patches/spirv-cross-utm-msl-robust-access.patch` | Fixes MSL that Metal rejects when robust buffer access is on: struct zero values, bounds checks on buffer device addresses, descriptor arrays and variables that are not buffers, and a few casts. DXVK's fixed-function Direct3D 9 vertex shader needs it: without the last check fixed, Tomb Raider: Underworld crashed while loading |
 | SPIRV-Cross | `scripts/patches/spirv-cross-msl-int64-atomic-min-max.patch` | Translates a 64-bit `OpAtomicUMax` or `OpAtomicUMin` on a buffer, when the shader ignores its result, to Metal's `atomic_max_explicit` or `atomic_min_explicit` on `device atomic_ulong`. Metal has no other 64-bit atomic, so every other one still fails with a clear error |
@@ -164,6 +166,30 @@ window is in front: `vkcube --wsi xcb` reaches 110 to 119 frames per second
 and `glxgears` 120. When measuring, close GNOME's Activities overview first;
 GNOME opens it at login, and windows inside it receive frames at a few
 per second.
+
+### When the Mac gets hot
+
+A game keeps the Mac busy enough to heat it within a few minutes. Once macOS
+reports thermal pressure, it moves work to the efficiency cores, and the frame
+rate drops. From `qemu-11.1.4-vee7` on, QEMU and the render server run at
+user-interactive QoS, the highest scheduling class, so macOS moves them back to
+the performance cores sooner.
+
+Control at 3024x1900, Direct3D 12, on an M4 Max with Game Mode on:
+
+| | Mac cool | First minutes of throttling | After that |
+|---|---|---|---|
+| AC power, vee7 | 30 fps | 17 fps, on the efficiency cores | 25 fps, back on the performance cores |
+| Battery, vee7 | 29 fps | 18 fps | 20 fps, mostly on the efficiency cores |
+| Battery, earlier test build with the same boost injected at run time | 32 fps | 17 fps | 20 fps, mostly on the efficiency cores |
+
+The figures are medians from Wine's `+fps` log, one run of 12 to 15 minutes
+each. On battery, macOS kept the work on the efficiency cores with or without
+the boost. Plug the Mac in and choose **High Power** in System Settings >
+Battery for both the battery and the power adapter; each has its own setting.
+
+`vee config <vm> --qos-boost=false` turns the boost off, and the next start
+runs QEMU without it.
 
 ## Guest Mesa with vee's Venus patches
 
@@ -291,9 +317,12 @@ Ring also crashed at start with ntsync loaded. A missing
 ntsync has not been tested again, so leave the module unloaded.
 
 **Onimusha: Way of the Sword** plays at 14 to 17 frames per second on vee
-0.12.0. With the four MoltenVK patches listed last in the table above, which no
-release includes yet, it averaged 35 frames per second over a 92-second walk
-through a cave, with the GPU about 62% busy. Shader compiles still freeze it: in
+0.12.0. With the four MoltenVK patches that `qemu-11.1.4-vee7` adds
+(`indirect-count-before-render-pass`, `rebind-descriptor-sets`,
+`dispatch-indirect-barrier` and `dispatch-indirect-limit`), a test build with
+extra diagnostics averaged 35 frames per second over a 92-second walk through a
+cave, with the GPU about 62% busy. The released vee7 bundle has not run the game
+yet. Shader compiles still freeze it: in
 a 30-second trace the longest freeze lasted 6.3 seconds.
 
 - **Shader compiles.** Two ring threads spend about 90% of their time in

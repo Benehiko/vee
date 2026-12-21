@@ -17,7 +17,9 @@ for how the Venus path itself works.
 - vee's QEMU bundle **`qemu-11.1.4-vee5` or later**. vee downloads it on its
   own. Earlier bundles lose the Vulkan context partway through a game
   (vee4), abort DirectX 12 games with an `Invalid Resource` error (vee3), or
-  ship no Venus render server at all (vee2 and older).
+  ship no Venus render server at all (vee2 and older). `qemu-11.1.4-vee7`,
+  which vee 0.13.0 downloads, keeps a game running when Metal cannot compile
+  one of its shaders.
 - Disk space: Steam, Proton and the x86-64 root filesystem take about 15 GB
   before any game; Elden Ring takes another 70 GB.
 
@@ -272,6 +274,22 @@ vee then runs QEMU from a copy inside an app bundle marked as a game
 entitlements as QEMU itself. With the VM window in full screen and in front,
 the Game Mode icon appears in the menu bar.
 
+### Heat and power
+
+A game heats the Mac within a few minutes, and macOS then moves work to the
+efficiency cores: in Control the frame rate fell from about 30 to about 17.
+From `qemu-11.1.4-vee7` on, vee runs QEMU and its render server at the highest
+scheduling class, so on AC power macOS moves them back to the performance cores
+within a few minutes, and Control recovered to about 25. On battery it stayed
+near 20. For the best frame rate:
+
+- Plug the Mac in.
+- In System Settings > Battery, choose **High Power** under both
+  **On battery** and **On power adapter**. Each has its own setting.
+
+`vee config gamer --qos-boost=false` turns the scheduling boost off; see
+[Vulkan (Venus) on macOS](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#when-the-mac-gets-hot).
+
 ## Troubleshooting
 
 `vee debug trace <vm>` names what limits a running game's frame rate, and
@@ -296,8 +314,14 @@ MoltenVK's output; start there.
   '\.exe'` while no game runs). A `winedevice.exe` that outlives its game can
   spin at full speed on a core; end them before you start the game again.
 - **`Shader library compile failed` in `qemu.log`.** MoltenVK could not turn
-  one of the game's shaders into Metal, and the game loses its device.
-  Report the shader in an issue with the log lines around the error.
+  one of the game's shaders into Metal. With `qemu-11.1.4-vee7` or later the
+  game keeps running, `qemu.log` shows `vkCreateGraphicsPipelines failed` or
+  `vkCreateComputePipelines failed`, and whatever that shader draws is missing.
+  On older bundles the game loses its device. Report the shader in an issue
+  with the log lines around the error (`vee logs gamer -n 300`).
+- **`XPC_ERROR_CONNECTION_INTERRUPTED` in `qemu.log`.** Metal's shader
+  compiler service stopped answering, and the shaders it was compiling fail
+  as above. Starting the game again retries them.
 - **"Unable to open connection to X" when starting Steam.** Steam was
   started outside the desktop session. Start it from a terminal in the VM
   window, or pass the session's `DISPLAY`, `WAYLAND_DISPLAY` and
