@@ -5,8 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 )
+
+var ErrVMNotFound = errors.New("not found")
+
+func (m *Manager) Exists(name string) (bool, error) {
+	_, err := m.loadConfig(name)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrVMNotFound), errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, err
+	}
+}
 
 // dbSaveConfig upserts a VMConfig into the vms table.
 func dbSaveConfig(db *sql.DB, cfg *VMConfig) error {
@@ -30,7 +45,7 @@ func dbLoadConfig(db *sql.DB, name string) (*VMConfig, error) {
 	//nolint:noctx // local SQLite; these helpers have no ctx and threading one requires an API change across cmd/ callers
 	err := db.QueryRow(`SELECT config_json FROM vms WHERE name = ?`, name).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("VM %q not found", name)
+		return nil, fmt.Errorf("VM %q %w", name, ErrVMNotFound)
 	}
 	if err != nil {
 		return nil, err
