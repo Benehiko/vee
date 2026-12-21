@@ -77,12 +77,12 @@ func NewMacOSConfig(ctx context.Context, p provider.Provider, name string, opts 
 	// runs any of its checks, so an existing VM must be refused here — a
 	// name collision would silently destroy an installed guest (even a
 	// running one).
-	if _, err := os.Stat(filepath.Join(vmDir, "vm.yaml")); err == nil {
-		return nil, fmt.Errorf("VM %q already exists — delete it first (vee delete %s) or pass --reinstall", name, name)
+	if err := refuseExistingVM(vm.NewManager(p), name); err != nil {
+		return nil, err
 	}
 	// Anything under vmDir from here on was created by this call; clean it
 	// up when the restore/import fails or is interrupted so tens of GB of
-	// partial images don't linger invisibly (no vm.yaml = not in vee list).
+	// partial images don't linger invisibly (no saved config = not in vee list).
 	freshDir := true
 	if _, err := os.Stat(vmDir); err == nil {
 		freshDir = false
@@ -144,6 +144,17 @@ func NewMacOSConfig(ctx context.Context, p provider.Provider, name string, opts 
 		return nil, cleanup(err)
 	}
 	return cfg, nil
+}
+
+func refuseExistingVM(mgr *vm.Manager, name string) error {
+	exists, err := mgr.Exists(name)
+	if err != nil {
+		return fmt.Errorf("check whether VM %q exists: %w", name, err)
+	}
+	if exists {
+		return fmt.Errorf("VM %q already exists — delete it first (vee delete %s) or pass --reinstall", name, name)
+	}
+	return nil
 }
 
 // minGuestPasswordLen is macOS's minimum for a local account password.
