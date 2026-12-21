@@ -178,14 +178,20 @@ vee.programs = {
       end
 
       if sub == "config" then
-        local flagged = false
+        local flags = {}
         for j = i + 1, #args do
           if args[j]:sub(1, 1) == "-" then
-            flagged = true
+            flags[#flags + 1] = args[j]
           end
         end
-        if not flagged then
-          return false, "vee config without flags opens the TUI editor; read ~/.vee/vms/<name>/vm.yaml with read_file instead"
+        if #flags == 0 then
+          return false, "vee config without flags opens the TUI editor; read the VM's config with vee config <name> --export instead"
+        end
+        if #flags == 1 and flags[1] == "--export" then
+          return true
+        end
+        if has(args, i + 1, "--import") then
+          return ask(sub, args, i, "replaces the VM's whole config with the imported file")
         end
         return ask(sub, args, i)
       end

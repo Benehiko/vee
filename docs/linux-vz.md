@@ -75,10 +75,11 @@ For such images the vz backend supports **direct-kernel boot** via
 `VZLinuxBootLoader` (issue #129) — the Virtualization.framework analog of
 QEMU's `-kernel` / `-append` / `-initrd`.
 
-Set the three fields in the VM's `vm.yaml` (only `kernel` is required):
+Set the three fields in the VM's config (only `kernel` is required). Export it
+with `vee config <name> --export > <name>.yaml`, add the fields, and import it
+with `vee config <name> --import <name>.yaml`:
 
 ```yaml
-# ~/.vee/vms/<name>/vm.yaml
 backend: vz
 kernel: /path/to/vmlinux          # uncompressed arm64 kernel image (absolute path)
 cmdline: "console=hvc0 root=/dev/vda"
@@ -152,7 +153,7 @@ the QEMU backend remains the default there.
   cloud-init console output. `vz-helper.log` in the same directory is the
   helper process log (`vee logs <name>` prints it).
 - **"the vz backend supports raw disk images only"** — the config points at a
-  qcow2 that was never materialized (e.g. a hand-edited `vm.yaml`). Recreate
+  qcow2 that was never materialized (e.g. one set with `vee config --import`). Recreate
   the VM, or convert the image yourself with
   `qemu-img convert -O raw disk.qcow2 disk.raw` and point the config at it.
 - **The guest must be EFI-bootable** (unless it uses

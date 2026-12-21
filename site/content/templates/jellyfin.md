@@ -36,7 +36,7 @@ Bridge networking is required — the template refuses `--nic-mode=user` because
 |------|---------|-------|
 | Host directory | `hostdir:/mnt/4TB/photos@/media/photos` | Shared via virtiofs. The guest mounts the tag on first boot. |
 | NFSv4 | `nfs://truenas.lan/mnt/Data/Movies@/media/movies` | Installs `nfs-common`. Mount is wired via a systemd `.automount` unit, so it tolerates the NFS server flapping or coming up after the VM. |
-| SMB / CIFS | `smb://alice@nas.lan/Music@/media/music` | Installs `cifs-utils`. The CLI prompts for the password at create time and bakes it into the cloud-init cidata ISO with `0600` permissions. The password is never stored in the VM's `vm.yaml`. |
+| SMB / CIFS | `smb://alice@nas.lan/Music@/media/music` | Installs `cifs-utils`. The CLI prompts for the password at create time and bakes it into the cloud-init cidata ISO with `0600` permissions. The password is never stored in the VM's config. |
 | Block device | `block:/dev/disk/by-id/ata-ST2000DM008@/media/scratch:ext4` | Raw passthrough as a virtio-blk-pci device. The optional `:fstype` suffix tells the guest to mount the device automatically. |
 | USB | `usb:0951:1666@/media/usb:ext4` | Pass through a USB device by `vendorid:productid` (or `usb:bus=N,addr=M@/...`). The optional `:fstype` suffix mounts the first USB block device automatically. |
 
@@ -50,7 +50,7 @@ The jellyfin template avoids that class of failure entirely by performing the mo
 
 ## SMB credentials
 
-SMB passwords are collected interactively when `vee create` runs and written once into the cloud-init cidata ISO as `/etc/cifs-credentials-<guest-path>` with `0600` permissions. They are persisted inside the guest filesystem after first boot, but never appear in `vm.yaml` on the host or in any vee-managed log. Re-creating the VM re-prompts for the password.
+SMB passwords are collected interactively when `vee create` runs and written once into the cloud-init cidata ISO as `/etc/cifs-credentials-<guest-path>` with `0600` permissions. They are persisted inside the guest filesystem after first boot, but never appear in the VM's config on the host or in any vee-managed log. Re-creating the VM re-prompts for the password.
 
 ## Hostname publishing
 

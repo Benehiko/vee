@@ -221,7 +221,7 @@ tail -f ~/.vee/logs/vee.log           # structured debug log (VFIO decisions)
 | `Permission denied /dev/vfio/N` | User not in vfio group | `sudo usermod -aG vfio $USER` + re-login |
 | `vfio_container_dma_map = -12 (ENOMEM)` | memlock limit too low | Set `memlock unlimited` in `limits.d/` |
 | QEMU process exits immediately | Driver not bound / IOMMU isolation | `vee gpu status` to diagnose |
-| GPU not used in guest | Wrong `pci_addr` in `vm.yaml` | Check `gpu.pci_addr` in `vm.yaml` |
+| GPU not used in guest | Wrong `pci_addr` in the VM's config | Check `gpu.pci_addr` in `vee config <name> --export`; fix it with `--import` |
 
 See [docs/gpu-passthrough-gaming.md](docs/gpu-passthrough-gaming.md) for Sunshine + Moonlight streaming.
 

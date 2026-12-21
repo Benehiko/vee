@@ -90,7 +90,7 @@ func (s *server) registerOps(srv *mcp.Server) []string {
 
 	addTool(srv, &names, &mcp.Tool{
 		Name:        "vm_config_get",
-		Description: "Return a VM's full persisted configuration (vm.yaml) as JSON.",
+		Description: "Return a VM's full persisted configuration as JSON.",
 		Annotations: readOnly,
 	}, s.vmConfigGet)
 

@@ -42,7 +42,11 @@ and the sysfs ROM interface is unavailable. Use one of these sources:
    echo 0 | sudo tee /sys/bus/pci/devices/0000:08:00.0/rom
    ```
 
-### Configure vm.yaml
+### Point the VM at the dump
+
+Add `rom_file` to the VM's config with `vee config <vm> --export`, an edit,
+and `vee config <vm> --import` (see the
+[VM config reference]({{< relref "/advanced/vm-yaml" >}})):
 
 ```yaml
 gpu:

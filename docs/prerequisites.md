@@ -184,7 +184,9 @@ sudo cat /sys/bus/pci/devices/0000:08:00.0/rom > ~/.vee/gpu.rom
 echo 0 | sudo tee /sys/bus/pci/devices/0000:08:00.0/rom
 ```
 
-Reference the dump in `vm.yaml`:
+Reference the dump in the VM's config. Export it with
+`vee config <vm> --export > <vm>.yaml`, add the field, and import it with
+`vee config <vm> --import <vm>.yaml`:
 
 ```yaml
 gpu:
@@ -201,7 +203,7 @@ With `rom_file` set, QEMU serves the VBIOS from the file — `rombar=1` is then 
 
 GPUs with an integrated audio function (`08:00.0` GPU + `08:00.1` HDMI audio) share an IOMMU reset domain. Both must be passed through together or QEMU cannot take ownership of the group.
 
-List peer addresses under `extra_vfio_addrs` in `vm.yaml`:
+List peer addresses under `extra_vfio_addrs` in the VM's config, the same way:
 
 ```yaml
 gpu:

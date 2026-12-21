@@ -28,8 +28,8 @@ var moveCmd = &cobra.Command{
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	},
 	Long: `Relocates a VM's managed boot qcow2 disk image into target-dir and updates the
-VM config to point at the new location. Only the boot disk image moves — vm.yaml,
-logs, control sockets, UEFI vars and cidata.iso stay under <storage_path>/<name>.
+VM config to point at the new location. Only the boot disk image moves — logs,
+control sockets, UEFI vars and cidata.iso stay under <storage_path>/<name>.
 
 The VM must be shut down while its disk is moved. If it is running, vee stops it
 first (prompting for confirmation), performs the move, and starts it again. Use

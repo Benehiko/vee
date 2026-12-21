@@ -35,6 +35,7 @@ vee create myvz    --template devbox --backend vz                               
 - Add `--vsock` for a private host-to-guest channel, `--audio` for an output-only sound card.
 - `--virtiofs-dir` works on Linux hosts only (virtiofsd is Linux-only). On macOS use `vee cp`.
 - Cloud-init run_cmds run once per instance. If first boot breaks provisioning, run `vee create <name> --template <t> --reinstall` rather than patching by hand. `--reinstall` deletes the disk and config first.
+- Change an existing VM with `vee config <vm>` options (`--memory`, `--cpus`, `--gpu-venus`, `--qemu-env`, ...; `vee config --help` lists them). Without options it opens a TUI, so always pass one. For a field no option covers, `vee config <vm> --export > vm.yaml`, edit the file, then `vee config <vm> --import vm.yaml`. Configs live in `~/.vee/vee.db`; editing a `vm.yaml` in the VM's directory changes nothing. Changes apply on the next start.
 
 ## Wait for readiness
 

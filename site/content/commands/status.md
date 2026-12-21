@@ -24,7 +24,7 @@ spice     :5930
 
 ## Guest agent section (running VMs with guest agent)
 
-If the VM is running and `guest_agent: true` is set in `vm.yaml`, vee connects to the QGA socket and queries the guest for live information:
+If the VM is running and `guest_agent: true` is set in its config, vee connects to the QGA socket and queries the guest for live information:
 
 ```
 guest-agent: connected
@@ -46,4 +46,4 @@ sudo apt install qemu-guest-agent   # Debian/Ubuntu
 sudo pacman -S qemu-guest-agent     # Arch
 ```
 
-And `guest_agent: true` in `vm.yaml`.
+And `guest_agent: true` in the VM's config ([VM config reference]({{< relref "/advanced/vm-yaml" >}})).

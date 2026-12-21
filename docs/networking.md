@@ -33,7 +33,9 @@ networks gets the right setting on its next boot.
 
 ### Overriding the check
 
-Set `nic.ipv6` in the VM's `vm.yaml` to force the setting either way:
+Set `nic.ipv6` in the VM's config to force the setting either way. Export it
+with `vee config <vm> --export > <vm>.yaml`, add the field, and import it with
+`vee config <vm> --import <vm>.yaml`:
 
 ```yaml
 nic:

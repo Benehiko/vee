@@ -10,7 +10,7 @@ vfio-pci 0000:08:00.0: Invalid PCI ROM header signature: expecting 0xaa55, got 0
 error getting device from group 22: No such device
 ```
 
-AMD Navi (RDNA 2/3) ROM BAR quirk. Supply a VBIOS dump via `rom_file` in `vm.yaml`. See [AMD Navi ROM BAR Quirk]({{< relref "amd-navi-quirk" >}}).
+AMD Navi (RDNA 2/3) ROM BAR quirk. Supply a VBIOS dump via `rom_file` in the VM's config. See [AMD Navi ROM BAR Quirk]({{< relref "amd-navi-quirk" >}}).
 
 ## Permission denied /dev/vfio/N
 

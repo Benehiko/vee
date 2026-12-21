@@ -1,9 +1,33 @@
 ---
-title: vm.yaml Reference
+title: VM config reference
 weight: 10
 ---
 
-Every VM's full configuration is stored in `~/.vee/vms/<name>/vm.yaml`. You can edit this file directly — changes take effect on the next `vee start`.
+vee stores every VM's configuration in its database, `~/.vee/vee.db`. Change
+the common settings with [`vee config`]({{< relref "/commands/config" >}}) and
+its options, such as `--memory` or `--gpu-venus`. For any other field, export
+the config as YAML, edit it, and import it again:
+
+```sh
+vee config myvm --export > myvm.yaml
+$EDITOR myvm.yaml
+vee config myvm --import myvm.yaml
+```
+
+The change takes effect the next time the VM starts. `--import` refuses a file
+with a key it does not know, a different VM's `name`, or another `backend`, and
+then leaves the saved config as it was. It replaces the whole config, so import
+a file you exported from the same VM.
+
+The export can hold secrets, such as a TrueNAS API key or a cloud-init
+password. Keep the file private, and delete it when you are done.
+
+{{< hint type=note >}}
+Earlier versions of these docs said to edit `~/.vee/vms/<name>/vm.yaml`. Every
+release of vee has kept configs in its database instead: it copies a `vm.yaml`
+it finds into the database the first time it creates the database, and never
+reads one again. Editing such a file changes nothing.
+{{< /hint >}}
 
 ## Full example
 

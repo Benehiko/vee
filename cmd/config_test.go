@@ -38,6 +38,10 @@ func runConfig(t *testing.T, args ...string) (string, error) {
 			configCmd.Flags().Lookup(f).Changed = false
 		}
 	}
+	for _, f := range configTransferFlags {
+		configCmd.Flags().Lookup(f).Changed = false
+	}
+	configExport, configImport = false, ""
 	if err := configCmd.ParseFlags(args); err != nil {
 		t.Fatalf("parse %q: %v", args, err)
 	}
@@ -95,6 +99,7 @@ func TestConfigOptionsCoverEveryFlag(t *testing.T) {
 	for _, o := range configOptions {
 		covered = append(covered, o.flags...)
 	}
+	covered = append(covered, configTransferFlags...)
 	configCmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
 		if f.Name != "help" && !slices.Contains(covered, f.Name) {
 			t.Errorf("--%s has no entry in configOptions", f.Name)

@@ -47,6 +47,7 @@ start after install completes, regardless of when the config was written.
 
 As a last line of defence, `buildMachine` skips any `media: cdrom` disk whose
 backing file no longer exists, logging a warning instead of aborting the boot.
-This covers edge cases the state machine cannot — a manually-restored `vm.yaml`,
+This covers edge cases the state machine cannot — a config restored with
+`vee config --import`,
 or an install still marked `pending` whose ISO was removed out of band — so an
 already-installed guest can always boot.
