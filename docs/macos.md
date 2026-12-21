@@ -614,7 +614,7 @@ diagnostics.
 - x86 guests run under slow TCG emulation; use aarch64 guests.
 - Nested virtualization (`--nested` / `nested: true`) needs an M3-or-later Mac
   on macOS 15+ and a guest kernel with ARM nested-virt support (Fedora 41+).
-  The pinned bundle (11.1.0) supports it; pre-11.1 QEMU refuses EL2.
+  The pinned bundle (11.1.4) supports it; pre-11.1 QEMU refuses EL2.
 - Accelerated `gpu.mode: virtio` needs a virgl-capable QEMU; stock QEMU = software GL.
 - The **virgl-accelerated** vee-qemu bundle is still not buildable (QEMU 10.x vs
   the 2021-era macOS virglrenderer); see "Known limitations of the virgl bundle".

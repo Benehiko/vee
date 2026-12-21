@@ -242,7 +242,7 @@ See [docs/gpu-passthrough-gaming.md](docs/gpu-passthrough-gaming.md) for Sunshin
 | `vee tunnel <name> [service]` | List VM services, or open/connect to one (`--host` binds the LAN, `--background` hands it to the daemon, `--list` shows background tunnels) |
 | `vee ports <name>` | List bound TCP ports and process names in a running VM |
 | `vee ip <name>` | Show a VM's IP addresses (guest agent, or host lease/ARP tables by MAC) |
-| `vee logs <name>` | Stream QEMU output, or the helper log for a macOS guest |
+| `vee logs <name>` | Stream QEMU output, or the helper log for a macOS guest; `-n 200` shows only the last 200 lines |
 | `vee monitor <name>` | Real-time CPU / memory / disk / network stats |
 | `vee qmp <name> <command>` | Send a QMP (QEMU Machine Protocol) command to a running VM |
 | `vee screenshot <name> [file.png]` | Capture a running VM's display to a PNG file (works headless; QEMU backend) |
