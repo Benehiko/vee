@@ -1,0 +1,122 @@
+# Game frame rates and latency on Venus
+
+Frame rates, frame times and pipeline waits of two Windows games in a Linux guest
+on a Mac, recorded on 22 December 2026. They show what
+`virglrenderer-pipeline-threads.patch` and guest Mesa release `1.vee3` change.
+[Vulkan (Venus) on macOS](venus-macos.md) explains both.
+
+## Setup
+
+| | |
+|---|---|
+| Host | Apple M4 Max, on AC power, no thermal warning from macOS |
+| Bundle | `qemu-11.1.4-vee7`; the runs with pipeline threads replace its render server with a test build |
+| Guest | Fedora 45 aarch64, Linux 7.3.8, 8 CPUs, 32 GB |
+| Translation | FEX 2612 with its Vulkan thunk, `veneer-proton`, Direct3D 12 |
+| MoltenVK | `MVK_CONFIG_FAST_MATH_ENABLED=0` |
+| Onimusha: Way of the Sword | 3024x1900, image quality 0.5, low settings |
+| Control | 3024x1900 output, 1440x900 render resolution, no ray tracing |
+
+Onimusha's settings file has `FrameGenerationMode=On`. Nobody checked whether that
+takes effect here. If it does, its frame rates count generated frames.
+
+## Frame rate and frame time
+
+`vee debug trace` recorded these. Frame times are in milliseconds. A late frame is
+one that the report lists as a hitch.
+
+### Onimusha: Way of the Sword
+
+| Run | Mesa | Pipeline threads | Scene | Length | Average fps | Median | p90 | p99 | Longest | Late frames |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | `1.vee2` | no | playing | 2 min | 31.7 | 24.0 | 35.0 | 71.0 | 6131 | 96 |
+| 2 | `1.vee2` | no | playing | 1 min | 30.7 | 33.0 | 37.9 | 41.8 | 49 | 0 |
+| 3 | `1.vee3` | no | playing | 1 min | 25.7 | 34.1 | 42.9 | 72.1 | 1438 | 16 |
+| 4 | `1.vee3` | 4 | playing | 2 min | 19.1 | 54.1 | 66.1 | 77.3 | 349 | 6 |
+| 5 | `1.vee3` | off | standing still | 1 min | 40.8 | 24.8 | 27.7 | 32.1 | 34 | 0 |
+| 6 | `1.vee3` | 4 | standing still | 1 min | 40.1 | 25.0 | 28.6 | 32.9 | 36 | 0 |
+| 7 | `1.vee3` | 4 | walking, new area | 2 min | 21.1 | 45.5 | 62.9 | 91.1 | 179 | 18 |
+
+Runs 5 and 6 use the same render server, save and spot, so they are the fair
+comparison of the frame rate. "Off" is `VEE_PIPELINE_THREADS=0`.
+
+### Control
+
+| Run | Mesa | Pipeline threads | Scene | Length | Average fps | Median | p90 | p99 | Longest | Late frames |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | `1.vee3` | 4 | playing | 1 min | 25.6 | 38.2 | 45.2 | 55.4 | 66 | 0 |
+
+There is no Control run without the pipeline threads to compare it with.
+
+### Load during each run
+
+Percentages of one core, except for the GPU.
+
+| Run | Mac GPU | Busiest render server thread | Metal shader compiler |
+|---|---|---|---|
+| 1 | 66% | 40% | 185% |
+| 2 | 68% | 69% | 183% |
+| 3 | 64% | 58% | 175% |
+| 4 | 85% | 40% | 173% |
+| 5 | 71% | 71% | 97% |
+| 6 | 68% | 74% | 1% |
+| 7 | 65% | 52% | 0% |
+| 8 | 41% | 87% | 0% |
+
+## Pipeline latency
+
+### How long a game thread waits to create a pipeline
+
+This is the time between vkd3d-proton's `PSO compatibility hash mismatch` and the
+matching `already exists` in Onimusha's Proton log. It covers only pipelines that
+log both lines. Each row is a whole session, loading included.
+
+| Mesa | Pipeline threads | Pipelines | Median | p99 | Longest |
+|---|---|---|---|---|---|
+| `1.vee2` | no | 350 | 7 ms | 729 ms | 1092 ms |
+| `1.vee3` | no | 516 | under 1 ms | 27 ms | 1022 ms |
+| `1.vee3` | 4 | 553 | under 1 ms | 12 ms | 117 ms |
+| `1.vee3` | off | 319 | under 1 ms | 13 ms | 324 ms |
+| `1.vee3` | 4 | 321 | under 1 ms | 8 ms | 84 ms |
+
+In the `1.vee2` session, the 111 pipelines created after the save had loaded took a
+median of 331 ms.
+
+### How long drawing waits for a pipeline
+
+With the pipeline threads on, the render server logs every wait of 1 ms or more as
+`bind waited` in `qemu.log`. These are whole sessions, loading included.
+
+| Session | Waits of 1 ms or more | 10 ms or more | 100 ms or more | 500 ms or more | Longest |
+|---|---|---|---|---|---|
+| Onimusha, first (run 4) | 327 | 280 | 62 | 5 | 864 ms |
+| Onimusha, second (runs 6 and 7) | 88 | 18 | 0 | 0 | 74 ms |
+| Control (run 8) | 83 | 43 | 2 | 0 | 309 ms |
+
+The longest waits are single pipelines that the game draws with 5 to 30 ms after it
+creates them. More threads cannot shorten those.
+
+## What the numbers do not show
+
+- **Runs 1 to 4 followed different routes,** and Metal's shader cache was warmer in
+  each later run. Part of the drop in the longest freeze may come from the cache.
+  Their frame rates do not compare the setups.
+- **Run 7 compiled nothing.** The area was new to the player, but its shaders were
+  already cached, so the run says nothing about uncached shaders.
+- **The two Onimusha sessions with threads differ mostly by the cache.** The second
+  one ran after the first had filled it.
+- **Each run happened once,** so small differences mean nothing.
+- **Input latency was not measured.** Frame time is the time between two frames on
+  screen, not the time from a button press to its effect.
+- **One recording is missing.** A two-minute trace on `1.vee3` without the threads
+  captured no frame times.
+
+## Record your own
+
+```sh
+vee debug trace mydesk --duration 2m --match Onimusha
+grep 'bind waited' ~/.vee/vms/mydesk/qemu.log
+```
+
+The second command needs a bundle with `virglrenderer-pipeline-threads.patch`.
+[debugging.md](debugging.md) explains the trace report.

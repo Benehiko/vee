@@ -1,0 +1,964 @@
+venus: build pipelines on their own threads
+
+The ring that carries a guest device's command buffers and queue submits
+also runs the pipeline creates of any guest thread that records or submits,
+and MoltenVK can take seconds to build one. Nothing behind it on the ring
+is drawn meanwhile.
+
+A create without a reply now registers its pipelines as pending and goes to
+a small pool of threads. The ring copies the encoded command, decodes the
+copy and replaces the handles itself, so a thread only calls the driver.
+Binding or destroying a pending pipeline, or reading a cache it uses, waits
+for that pipeline and moves it to the front of the queue. Shader modules,
+pipeline layouts, pipeline caches and render passes destroyed meanwhile go
+to the driver once every earlier create has finished. Pipelines that derive
+from another, link libraries or expect a reply are built on the ring as
+before. Pipeline caches are created without the externally synchronized flag,
+because threads now share them.
+
+VEE_PIPELINE_THREADS sets the number of threads (4 by default, at most 16);
+0 builds every pipeline on the ring.
+
+diff --git a/src/meson.build b/src/meson.build
+index d79cf2b..7710e16 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -82,6 +82,7 @@ venus_sources = [
+    'venus/vkr_library.c',
+    'venus/vkr_physical_device.c',
+    'venus/vkr_pipeline.c',
++   'venus/vkr_pipeline_queue.c',
+    'venus/vkr_query_pool.c',
+    'venus/vkr_queue.c',
+    'venus/vkr_render_pass.c',
+diff --git a/src/venus/vkr_command_buffer.c b/src/venus/vkr_command_buffer.c
+index de4c936..8035c3d 100644
+--- a/src/venus/vkr_command_buffer.c
++++ b/src/venus/vkr_command_buffer.c
+@@ -7,6 +7,7 @@
+ 
+ #include "vkr_command_buffer_gen.h"
+ #include "vkr_pipeline.h"
++#include "vkr_pipeline_queue.h"
+ 
+ #ifdef __clang__
+ #pragma clang diagnostic ignored "-Wgnu-zero-variadic-macro-arguments"
+@@ -174,9 +175,11 @@ vkr_dispatch_vkCmdBindPipeline(UNUSED struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCmdBindPipeline *args)
+ {
+    struct vkr_command_buffer *cmd = vkr_command_buffer_from_handle(args->commandBuffer);
+-   const struct vkr_pipeline *pipeline = vkr_pipeline_from_handle(args->pipeline);
++   struct vkr_pipeline *pipeline = (struct vkr_pipeline *)(uintptr_t)args->pipeline;
+    const uint32_t bit = vkr_pipeline_bind_point_bit(args->pipelineBindPoint);
+ 
++   vkr_pipeline_queue_wait_pipeline(cmd->device, pipeline, "bind");
++
+    if (!pipeline || pipeline->base.handle.pipeline == VK_NULL_HANDLE) {
+       cmd->failed_pipeline_bind_points |= bit;
+       return;
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 2ea5898..4e2de8e 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -172,6 +172,7 @@ vkr_context_submit_cmd(struct vkr_context *ctx, const void *buffer, size_t size)
+    vkr_cs_decoder_set_buffer_stream(&ctx->decoder, buffer, size);
+ 
+    while (vkr_cs_decoder_has_command(&ctx->decoder)) {
++      vkr_cs_decoder_begin_command(&ctx->decoder);
+       vn_dispatch_command(&ctx->dispatch);
+       if (vkr_context_get_fatal(ctx)) {
+          vkr_log("submit_cmd: vn_dispatch_command failed");
+diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
+index c72c5cc..6894bbd 100644
+--- a/src/venus/vkr_cs.h
++++ b/src/venus/vkr_cs.h
+@@ -80,6 +80,7 @@ struct vkr_cs_decoder {
+ 
+    const uint8_t *cur;
+    const uint8_t *end;
++   const uint8_t *cmd_start;
+ };
+ 
+ static inline int
+@@ -249,6 +250,12 @@ vkr_cs_decoder_has_command(const struct vkr_cs_decoder *dec)
+    return dec->cur < dec->end;
+ }
+ 
++static inline void
++vkr_cs_decoder_begin_command(struct vkr_cs_decoder *dec)
++{
++   dec->cmd_start = dec->cur;
++}
++
+ static inline bool
+ vkr_cs_decoder_has_saved_state(struct vkr_cs_decoder *dec)
+ {
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 81c694c..440216f 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -12,6 +12,7 @@
+ #include "vkr_descriptor_set.h"
+ #include "vkr_device_memory.h"
+ #include "vkr_physical_device.h"
++#include "vkr_pipeline_queue.h"
+ #include "vkr_queue.h"
+ 
+ static VkResult
+@@ -231,6 +232,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    mtx_init(&dev->object_mutex, mtx_plain);
+    list_inithead(&dev->objects);
+ 
++   dev->pipeline_queue = vkr_pipeline_queue_create();
++
+    list_add(&dev->base.track_head, &physical_dev->devices);
+ 
+    vkr_context_add_object(ctx, &dev->base);
+@@ -351,6 +354,8 @@ vkr_device_destroy(struct vkr_context *ctx, struct vkr_device *dev, bool destroy
+    struct vn_device_proc_table *vk = &dev->proc_table;
+    VkDevice device = dev->base.handle.device;
+ 
++   vkr_pipeline_queue_destroy(dev);
++
+    if (!list_is_empty(&dev->objects))
+       vkr_log("destroying device with valid objects");
+ 
+diff --git a/src/venus/vkr_device.h b/src/venus/vkr_device.h
+index 3c4b875..5f3f77a 100644
+--- a/src/venus/vkr_device.h
++++ b/src/venus/vkr_device.h
+@@ -12,6 +12,8 @@
+ 
+ #include "vkr_context.h"
+ 
++struct vkr_pipeline_queue;
++
+ struct vkr_device {
+    struct vkr_object base;
+ 
+@@ -27,6 +29,8 @@ struct vkr_device {
+    mtx_t object_mutex;
+    struct list_head objects;
+ 
++   struct vkr_pipeline_queue *pipeline_queue;
++
+    /* set when the physical device emulates dma_buf on top of host memory */
+    PFN_vkGetMemoryHostPointerPropertiesEXT GetMemoryHostPointerPropertiesEXT;
+ };
+diff --git a/src/venus/vkr_pipeline.c b/src/venus/vkr_pipeline.c
+index fcd39d5..ec440b7 100644
+--- a/src/venus/vkr_pipeline.c
++++ b/src/venus/vkr_pipeline.c
+@@ -6,6 +6,7 @@
+ #include "vkr_pipeline.h"
+ 
+ #include "vkr_pipeline_gen.h"
++#include "vkr_pipeline_queue.h"
+ 
+ static void
+ vkr_dispatch_vkCreateShaderModule(struct vn_dispatch_context *dispatch,
+@@ -48,6 +49,11 @@ static void
+ vkr_dispatch_vkDestroyShaderModule(struct vn_dispatch_context *dispatch,
+                                    struct vn_command_vkDestroyShaderModule *args)
+ {
++   struct vkr_shader_module *obj = vkr_shader_module_from_handle(args->shaderModule);
++   if (obj && vkr_pipeline_queue_defer_destroy(
++                 dispatch->data, vkr_device_from_handle(args->device), &obj->base))
++      return;
++
+    vkr_shader_module_destroy_and_remove(dispatch->data, args);
+ }
+ 
+@@ -62,6 +68,11 @@ static void
+ vkr_dispatch_vkDestroyPipelineLayout(struct vn_dispatch_context *dispatch,
+                                      struct vn_command_vkDestroyPipelineLayout *args)
+ {
++   struct vkr_pipeline_layout *obj = vkr_pipeline_layout_from_handle(args->pipelineLayout);
++   if (obj && vkr_pipeline_queue_defer_destroy(
++                 dispatch->data, vkr_device_from_handle(args->device), &obj->base))
++      return;
++
+    vkr_pipeline_layout_destroy_and_remove(dispatch->data, args);
+ }
+ 
+@@ -69,6 +80,11 @@ static void
+ vkr_dispatch_vkCreatePipelineCache(struct vn_dispatch_context *dispatch,
+                                    struct vn_command_vkCreatePipelineCache *args)
+ {
++   if (vkr_device_from_handle(args->device)->pipeline_queue) {
++      ((VkPipelineCacheCreateInfo *)args->pCreateInfo)->flags &=
++         ~VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
++   }
++
+    vkr_pipeline_cache_create_and_add(dispatch->data, args);
+ }
+ 
+@@ -76,6 +92,11 @@ static void
+ vkr_dispatch_vkDestroyPipelineCache(struct vn_dispatch_context *dispatch,
+                                     struct vn_command_vkDestroyPipelineCache *args)
+ {
++   struct vkr_pipeline_cache *obj = vkr_pipeline_cache_from_handle(args->pipelineCache);
++   if (obj && vkr_pipeline_queue_defer_destroy(
++                 dispatch->data, vkr_device_from_handle(args->device), &obj->base))
++      return;
++
+    vkr_pipeline_cache_destroy_and_remove(dispatch->data, args);
+ }
+ 
+@@ -88,6 +109,7 @@ vkr_dispatch_vkGetPipelineCacheData(UNUSED struct vn_dispatch_context *dispatch,
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+    vn_replace_vkGetPipelineCacheData_args_handle(args);
++   vkr_pipeline_queue_wait_cache(dev, args->pipelineCache, "read");
+    args->ret = vk->GetPipelineCacheData(args->device, args->pipelineCache,
+                                         args->pDataSize, args->pData);
+ }
+@@ -101,6 +123,9 @@ vkr_dispatch_vkMergePipelineCaches(UNUSED struct vn_dispatch_context *dispatch,
+    struct vn_device_proc_table *vk = &dev->proc_table;
+ 
+    vn_replace_vkMergePipelineCaches_args_handle(args);
++   vkr_pipeline_queue_wait_cache(dev, args->dstCache, "merge");
++   for (uint32_t i = 0; i < args->srcCacheCount; i++)
++      vkr_pipeline_queue_wait_cache(dev, args->pSrcCaches[i], "merge");
+    args->ret = vk->MergePipelineCaches(args->device, args->dstCache, args->srcCacheCount,
+                                        args->pSrcCaches);
+ }
+@@ -146,6 +171,9 @@ vkr_dispatch_vkCreateGraphicsPipelines(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct object_array arr;
+ 
++   if (vkr_pipeline_queue_submit_graphics(dispatch, dev, args))
++      return;
++
+    if (vkr_graphics_pipeline_init_array(ctx, args, &arr) != VK_SUCCESS)
+       return;
+ 
+@@ -168,6 +196,9 @@ vkr_dispatch_vkCreateComputePipelines(struct vn_dispatch_context *dispatch,
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct object_array arr;
+ 
++   if (vkr_pipeline_queue_submit_compute(dispatch, dev, args))
++      return;
++
+    if (vkr_compute_pipeline_init_array(ctx, args, &arr) != VK_SUCCESS)
+       return;
+ 
+@@ -185,6 +216,9 @@ static void
+ vkr_dispatch_vkDestroyPipeline(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkDestroyPipeline *args)
+ {
++   vkr_pipeline_queue_wait_pipeline(vkr_device_from_handle(args->device),
++                                    (struct vkr_pipeline *)(uintptr_t)args->pipeline,
++                                    "destroy");
+    vkr_pipeline_destroy_and_remove(dispatch->data, args);
+ }
+ 
+diff --git a/src/venus/vkr_pipeline.h b/src/venus/vkr_pipeline.h
+index a356ebf..da650ff 100644
+--- a/src/venus/vkr_pipeline.h
++++ b/src/venus/vkr_pipeline.h
+@@ -23,8 +23,13 @@ struct vkr_pipeline_cache {
+ };
+ VKR_DEFINE_OBJECT_CAST(pipeline_cache, VK_OBJECT_TYPE_PIPELINE_CACHE, VkPipelineCache)
+ 
++struct vkr_pipeline_job;
++
+ struct vkr_pipeline {
+    struct vkr_object base;
++
++   atomic_bool pending;
++   struct vkr_pipeline_job *job;
+ };
+ VKR_DEFINE_OBJECT_CAST(pipeline, VK_OBJECT_TYPE_PIPELINE, VkPipeline)
+ 
+diff --git a/src/venus/vkr_pipeline_queue.c b/src/venus/vkr_pipeline_queue.c
+new file mode 100644
+index 0000000..ba1bd13
+--- /dev/null
++++ b/src/venus/vkr_pipeline_queue.c
+@@ -0,0 +1,585 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "vkr_pipeline_queue.h"
++
++#include <stdio.h>
++#include <time.h>
++
++#include "vkr_context.h"
++#include "vkr_device.h"
++#include "vkr_pipeline.h"
++#include "vkr_pipeline_gen.h"
++
++#define VKR_PIPELINE_QUEUE_DEFAULT_THREADS 4
++#define VKR_PIPELINE_QUEUE_MAX_THREADS 16
++
++struct vkr_pipeline_queue {
++   mtx_t mutex;
++   cnd_t work_cond;
++   cnd_t done_cond;
++
++   struct list_head queued;
++   struct list_head incomplete;
++   struct list_head garbage;
++   uint64_t next_seq;
++
++   bool stop;
++   uint32_t max_threads;
++   uint32_t thread_count;
++   thrd_t threads[VKR_PIPELINE_QUEUE_MAX_THREADS];
++};
++
++struct vkr_pipeline_job {
++   struct list_head queued_head;
++   struct list_head incomplete_head;
++   uint64_t seq;
++   uint64_t submit_ns;
++   bool started;
++
++   struct vkr_device *dev;
++   void *data;
++   struct vkr_cs_decoder decoder;
++
++   bool is_compute;
++   union {
++      struct vn_command_vkCreateGraphicsPipelines graphics;
++      struct vn_command_vkCreateComputePipelines compute;
++   } args;
++   VkPipelineCache cache;
++   struct object_array arr;
++};
++
++struct vkr_pipeline_garbage {
++   struct list_head head;
++   uint64_t seq;
++   VkObjectType type;
++   uint64_t handle;
++};
++
++static uint64_t
++vkr_pipeline_queue_now(void)
++{
++   struct timespec now;
++   if (clock_gettime(CLOCK_MONOTONIC, &now))
++      return 0;
++   return 1000000000llu * now.tv_sec + now.tv_nsec;
++}
++
++static double
++vkr_pipeline_queue_ms(uint64_t ns)
++{
++   return ns / 1000000.0;
++}
++
++static void
++vkr_pipeline_garbage_free(struct vkr_device *dev, struct vkr_pipeline_garbage *garbage)
++{
++   struct vn_device_proc_table *vk = &dev->proc_table;
++   VkDevice device = dev->base.handle.device;
++
++   switch (garbage->type) {
++   case VK_OBJECT_TYPE_SHADER_MODULE:
++      vk->DestroyShaderModule(device, (VkShaderModule)garbage->handle, NULL);
++      break;
++   case VK_OBJECT_TYPE_PIPELINE_LAYOUT:
++      vk->DestroyPipelineLayout(device, (VkPipelineLayout)garbage->handle, NULL);
++      break;
++   case VK_OBJECT_TYPE_PIPELINE_CACHE:
++      vk->DestroyPipelineCache(device, (VkPipelineCache)garbage->handle, NULL);
++      break;
++   case VK_OBJECT_TYPE_RENDER_PASS:
++      vk->DestroyRenderPass(device, (VkRenderPass)garbage->handle, NULL);
++      break;
++   default:
++      assert(false);
++      break;
++   }
++
++   free(garbage);
++}
++
++static void
++vkr_pipeline_queue_take_garbage_locked(struct vkr_pipeline_queue *queue,
++                                       struct list_head *out)
++{
++   uint64_t oldest = UINT64_MAX;
++   if (!list_is_empty(&queue->incomplete)) {
++      oldest = list_first_entry(&queue->incomplete, struct vkr_pipeline_job,
++                                incomplete_head)
++                  ->seq;
++   }
++
++   list_for_each_entry_safe (struct vkr_pipeline_garbage, garbage, &queue->garbage, head) {
++      if (garbage->seq > oldest)
++         break;
++      list_del(&garbage->head);
++      list_addtail(&garbage->head, out);
++   }
++}
++
++static void
++vkr_pipeline_job_free(struct vkr_pipeline_job *job)
++{
++   vkr_cs_decoder_fini(&job->decoder);
++   free(job->data);
++   free(job);
++}
++
++static void
++vkr_pipeline_job_run(struct vkr_pipeline_job *job)
++{
++   struct vn_device_proc_table *vk = &job->dev->proc_table;
++   VkPipeline *handles = job->arr.handle_storage;
++   const char *name;
++   VkResult result;
++
++   if (job->is_compute) {
++      const struct vn_command_vkCreateComputePipelines *args = &job->args.compute;
++      name = "vkCreateComputePipelines";
++      result =
++         vk->CreateComputePipelines(args->device, args->pipelineCache,
++                                    args->createInfoCount, args->pCreateInfos, NULL, handles);
++   } else {
++      const struct vn_command_vkCreateGraphicsPipelines *args = &job->args.graphics;
++      name = "vkCreateGraphicsPipelines";
++      result = vk->CreateGraphicsPipelines(args->device, args->pipelineCache,
++                                           args->createInfoCount, args->pCreateInfos, NULL,
++                                           handles);
++   }
++
++   if (result >= VK_SUCCESS)
++      return;
++
++   for (uint32_t i = 0; i < job->arr.count; i++) {
++      const struct vkr_pipeline *pipeline = job->arr.objects[i];
++      if (handles[i] == VK_NULL_HANDLE) {
++         vkr_log("%s failed (VkResult %d) for pipeline %" PRIu64
++                 "; skipping the draws and dispatches that use it",
++                 name, result, pipeline->base.id);
++      }
++   }
++}
++
++static int
++vkr_pipeline_queue_thread(void *arg)
++{
++   struct vkr_device *dev = arg;
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++
++   u_thread_setname("vkr-pipeline");
++
++   mtx_lock(&queue->mutex);
++   while (true) {
++      while (list_is_empty(&queue->queued) && !queue->stop)
++         cnd_wait(&queue->work_cond, &queue->mutex);
++      if (list_is_empty(&queue->queued))
++         break;
++
++      struct vkr_pipeline_job *job =
++         list_first_entry(&queue->queued, struct vkr_pipeline_job, queued_head);
++      list_del(&job->queued_head);
++      job->started = true;
++      mtx_unlock(&queue->mutex);
++
++      vkr_pipeline_job_run(job);
++
++      struct list_head garbage_list;
++      list_inithead(&garbage_list);
++
++      mtx_lock(&queue->mutex);
++      const VkPipeline *handles = job->arr.handle_storage;
++      for (uint32_t i = 0; i < job->arr.count; i++) {
++         struct vkr_pipeline *pipeline = job->arr.objects[i];
++         pipeline->base.handle.pipeline = handles[i];
++         pipeline->job = NULL;
++         atomic_store_explicit(&pipeline->pending, false, memory_order_release);
++      }
++      list_del(&job->incomplete_head);
++      vkr_pipeline_queue_take_garbage_locked(queue, &garbage_list);
++      cnd_broadcast(&queue->done_cond);
++      mtx_unlock(&queue->mutex);
++
++      list_for_each_entry_safe (struct vkr_pipeline_garbage, garbage, &garbage_list, head)
++         vkr_pipeline_garbage_free(dev, garbage);
++      object_array_fini(&job->arr);
++      vkr_pipeline_job_free(job);
++
++      mtx_lock(&queue->mutex);
++   }
++   mtx_unlock(&queue->mutex);
++
++   return 0;
++}
++
++struct vkr_pipeline_queue *
++vkr_pipeline_queue_create(void)
++{
++   uint32_t max_threads = VKR_PIPELINE_QUEUE_DEFAULT_THREADS;
++   const char *env = getenv("VEE_PIPELINE_THREADS");
++   if (env && *env) {
++      const long val = strtol(env, NULL, 10);
++      max_threads = val <= 0 ? 0 : MIN2(val, VKR_PIPELINE_QUEUE_MAX_THREADS);
++   }
++   if (!max_threads) {
++      vkr_log("building pipelines on the ring threads");
++      return NULL;
++   }
++
++   struct vkr_pipeline_queue *queue = calloc(1, sizeof(*queue));
++   if (!queue)
++      return NULL;
++
++   if (mtx_init(&queue->mutex, mtx_plain) != thrd_success)
++      goto err_mutex;
++   if (cnd_init(&queue->work_cond) != thrd_success)
++      goto err_work_cond;
++   if (cnd_init(&queue->done_cond) != thrd_success)
++      goto err_done_cond;
++
++   list_inithead(&queue->queued);
++   list_inithead(&queue->incomplete);
++   list_inithead(&queue->garbage);
++   queue->max_threads = max_threads;
++
++   vkr_log("building pipelines on up to %u threads", max_threads);
++   return queue;
++
++err_done_cond:
++   cnd_destroy(&queue->work_cond);
++err_work_cond:
++   mtx_destroy(&queue->mutex);
++err_mutex:
++   free(queue);
++   return NULL;
++}
++
++void
++vkr_pipeline_queue_destroy(struct vkr_device *dev)
++{
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++   if (!queue)
++      return;
++
++   mtx_lock(&queue->mutex);
++   queue->stop = true;
++   cnd_broadcast(&queue->work_cond);
++   mtx_unlock(&queue->mutex);
++
++   for (uint32_t i = 0; i < queue->thread_count; i++)
++      thrd_join(queue->threads[i], NULL);
++
++   assert(list_is_empty(&queue->incomplete));
++   assert(list_is_empty(&queue->garbage));
++
++   cnd_destroy(&queue->done_cond);
++   cnd_destroy(&queue->work_cond);
++   mtx_destroy(&queue->mutex);
++   free(queue);
++   dev->pipeline_queue = NULL;
++}
++
++static bool
++vkr_pipeline_queue_ensure_thread_locked(struct vkr_device *dev)
++{
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++
++   if (queue->thread_count < queue->max_threads &&
++       list_length(&queue->incomplete) >= queue->thread_count) {
++      if (thrd_create(&queue->threads[queue->thread_count], vkr_pipeline_queue_thread,
++                      dev) == thrd_success)
++         queue->thread_count++;
++   }
++
++   return queue->thread_count > 0;
++}
++
++static struct vkr_pipeline_job *
++vkr_pipeline_job_create(struct vn_dispatch_context *dispatch, struct vkr_device *dev)
++{
++   const struct vkr_cs_decoder *dec = (const struct vkr_cs_decoder *)dispatch->decoder;
++   const size_t header_size = sizeof(VkCommandTypeEXT) + sizeof(VkCommandFlagsEXT);
++
++   if (!dev->pipeline_queue || !dec->cmd_start || dec->cur < dec->cmd_start + header_size)
++      return NULL;
++
++   VkCommandFlagsEXT flags;
++   memcpy(&flags, dec->cmd_start + sizeof(VkCommandTypeEXT), sizeof(flags));
++   if (flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT)
++      return NULL;
++
++   struct vkr_pipeline_job *job = calloc(1, sizeof(*job));
++   if (!job)
++      return NULL;
++
++   const size_t size = dec->cur - dec->cmd_start - header_size;
++   job->data = malloc(size);
++   if (!job->data) {
++      free(job);
++      return NULL;
++   }
++
++   if (vkr_cs_decoder_init(&job->decoder, dispatch->data)) {
++      free(job->data);
++      free(job);
++      return NULL;
++   }
++
++   memcpy(job->data, dec->cmd_start + header_size, size);
++   vkr_cs_decoder_set_buffer_stream(&job->decoder, job->data, size);
++   job->dev = dev;
++
++   return job;
++}
++
++static bool
++vkr_pipeline_queue_push(struct vkr_context *ctx, struct vkr_pipeline_job *job)
++{
++   struct vkr_device *dev = job->dev;
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++
++   mtx_lock(&queue->mutex);
++   const bool ok = vkr_pipeline_queue_ensure_thread_locked(dev);
++   mtx_unlock(&queue->mutex);
++   if (!ok)
++      return false;
++
++   memset(job->arr.handle_storage, 0, sizeof(VkPipeline) * job->arr.count);
++   for (uint32_t i = 0; i < job->arr.count; i++) {
++      struct vkr_pipeline *pipeline = job->arr.objects[i];
++      pipeline->job = job;
++      atomic_init(&pipeline->pending, true);
++      vkr_device_add_object(ctx, dev, &pipeline->base);
++   }
++   job->arr.objects_stolen = true;
++   job->submit_ns = vkr_pipeline_queue_now();
++
++   mtx_lock(&queue->mutex);
++   job->seq = queue->next_seq++;
++   list_addtail(&job->queued_head, &queue->queued);
++   list_addtail(&job->incomplete_head, &queue->incomplete);
++   cnd_signal(&queue->work_cond);
++   mtx_unlock(&queue->mutex);
++
++   return true;
++}
++
++bool
++vkr_pipeline_queue_submit_graphics(struct vn_dispatch_context *dispatch,
++                                   struct vkr_device *dev,
++                                   const struct vn_command_vkCreateGraphicsPipelines *args)
++{
++   struct vkr_context *ctx = dispatch->data;
++   bool independent = true;
++
++   for (uint32_t i = 0; i < args->createInfoCount; i++) {
++      const VkGraphicsPipelineCreateInfo *info = &args->pCreateInfos[i];
++      if (info->basePipelineHandle) {
++         vkr_pipeline_queue_wait_pipeline(
++            dev, (struct vkr_pipeline *)(uintptr_t)info->basePipelineHandle, "base");
++         independent = false;
++      }
++
++      const VkPipelineLibraryCreateInfoKHR *libs =
++         vkr_find_struct(info->pNext, VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR);
++      for (uint32_t j = 0; libs && j < libs->libraryCount; j++) {
++         vkr_pipeline_queue_wait_pipeline(
++            dev, (struct vkr_pipeline *)(uintptr_t)libs->pLibraries[j], "library");
++         independent = false;
++      }
++   }
++   if (!independent)
++      return false;
++
++   struct vkr_pipeline_job *job = vkr_pipeline_job_create(dispatch, dev);
++   if (!job)
++      return false;
++
++   struct vn_command_vkCreateGraphicsPipelines *job_args = &job->args.graphics;
++   vn_decode_vkCreateGraphicsPipelines_args_temp((struct vn_cs_decoder *)&job->decoder,
++                                                 job_args);
++   if (vkr_context_get_fatal(ctx) || vkr_device_from_handle(job_args->device) != dev) {
++      vkr_context_set_fatal(ctx);
++      vkr_pipeline_job_free(job);
++      return true;
++   }
++
++   if (vkr_graphics_pipeline_init_array(ctx, job_args, &job->arr) != VK_SUCCESS) {
++      vkr_pipeline_job_free(job);
++      return true;
++   }
++
++   vn_replace_vkCreateGraphicsPipelines_args_handle(job_args);
++   job->cache = job_args->pipelineCache;
++
++   if (!vkr_pipeline_queue_push(ctx, job)) {
++      object_array_fini(&job->arr);
++      vkr_pipeline_job_free(job);
++      return false;
++   }
++   return true;
++}
++
++bool
++vkr_pipeline_queue_submit_compute(struct vn_dispatch_context *dispatch,
++                                  struct vkr_device *dev,
++                                  const struct vn_command_vkCreateComputePipelines *args)
++{
++   struct vkr_context *ctx = dispatch->data;
++   bool independent = true;
++
++   for (uint32_t i = 0; i < args->createInfoCount; i++) {
++      const VkComputePipelineCreateInfo *info = &args->pCreateInfos[i];
++      if (info->basePipelineHandle) {
++         vkr_pipeline_queue_wait_pipeline(
++            dev, (struct vkr_pipeline *)(uintptr_t)info->basePipelineHandle, "base");
++         independent = false;
++      }
++   }
++   if (!independent)
++      return false;
++
++   struct vkr_pipeline_job *job = vkr_pipeline_job_create(dispatch, dev);
++   if (!job)
++      return false;
++
++   job->is_compute = true;
++   struct vn_command_vkCreateComputePipelines *job_args = &job->args.compute;
++   vn_decode_vkCreateComputePipelines_args_temp((struct vn_cs_decoder *)&job->decoder,
++                                                job_args);
++   if (vkr_context_get_fatal(ctx) || vkr_device_from_handle(job_args->device) != dev) {
++      vkr_context_set_fatal(ctx);
++      vkr_pipeline_job_free(job);
++      return true;
++   }
++
++   if (vkr_compute_pipeline_init_array(ctx, job_args, &job->arr) != VK_SUCCESS) {
++      vkr_pipeline_job_free(job);
++      return true;
++   }
++
++   vn_replace_vkCreateComputePipelines_args_handle(job_args);
++   job->cache = job_args->pipelineCache;
++
++   if (!vkr_pipeline_queue_push(ctx, job)) {
++      object_array_fini(&job->arr);
++      vkr_pipeline_job_free(job);
++      return false;
++   }
++   return true;
++}
++
++static void
++vkr_pipeline_queue_prioritize_locked(struct vkr_pipeline_queue *queue,
++                                     struct vkr_pipeline_job *job)
++{
++   if (job->started)
++      return;
++   list_del(&job->queued_head);
++   list_add(&job->queued_head, &queue->queued);
++}
++
++void
++vkr_pipeline_queue_wait_pipeline(struct vkr_device *dev,
++                                 struct vkr_pipeline *pipeline,
++                                 const char *reason)
++{
++   if (!pipeline || !atomic_load_explicit(&pipeline->pending, memory_order_acquire))
++      return;
++
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++   const uint64_t id = pipeline->base.id;
++   const uint64_t start = vkr_pipeline_queue_now();
++   uint64_t submit = start;
++   uint32_t backlog = 0;
++
++   mtx_lock(&queue->mutex);
++   if (pipeline->job) {
++      submit = pipeline->job->submit_ns;
++      backlog = list_length(&queue->incomplete);
++      vkr_pipeline_queue_prioritize_locked(queue, pipeline->job);
++   }
++   while (atomic_load_explicit(&pipeline->pending, memory_order_relaxed))
++      cnd_wait(&queue->done_cond, &queue->mutex);
++   mtx_unlock(&queue->mutex);
++
++   const uint64_t waited = vkr_pipeline_queue_now() - start;
++   if (waited >= 1000000) {
++      vkr_log("pipeline %" PRIu64 ": %s waited %.1f ms, %.1f ms after create, %u building",
++              id, reason, vkr_pipeline_queue_ms(waited),
++              vkr_pipeline_queue_ms(start - submit), backlog);
++   }
++}
++
++static struct vkr_pipeline_job *
++vkr_pipeline_queue_find_cache_locked(struct vkr_pipeline_queue *queue,
++                                     VkPipelineCache cache,
++                                     uint64_t end_seq)
++{
++   list_for_each_entry (struct vkr_pipeline_job, job, &queue->incomplete, incomplete_head) {
++      if (job->seq >= end_seq)
++         break;
++      if (job->cache == cache)
++         return job;
++   }
++   return NULL;
++}
++
++void
++vkr_pipeline_queue_wait_cache(struct vkr_device *dev,
++                              VkPipelineCache driver_cache,
++                              const char *reason)
++{
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++   if (!queue || !driver_cache)
++      return;
++
++   const uint64_t start = vkr_pipeline_queue_now();
++   struct vkr_pipeline_job *job;
++
++   mtx_lock(&queue->mutex);
++   const uint64_t end_seq = queue->next_seq;
++   while ((job = vkr_pipeline_queue_find_cache_locked(queue, driver_cache, end_seq))) {
++      vkr_pipeline_queue_prioritize_locked(queue, job);
++      cnd_wait(&queue->done_cond, &queue->mutex);
++   }
++   mtx_unlock(&queue->mutex);
++
++   const uint64_t waited = vkr_pipeline_queue_now() - start;
++   if (waited >= 1000000)
++      vkr_log("pipeline cache: %s waited %.1f ms", reason, vkr_pipeline_queue_ms(waited));
++}
++
++bool
++vkr_pipeline_queue_defer_destroy(struct vkr_context *ctx,
++                                 struct vkr_device *dev,
++                                 struct vkr_object *obj)
++{
++   struct vkr_pipeline_queue *queue = dev->pipeline_queue;
++   if (!queue || !obj)
++      return false;
++
++   mtx_lock(&queue->mutex);
++   if (list_is_empty(&queue->incomplete)) {
++      mtx_unlock(&queue->mutex);
++      return false;
++   }
++
++   struct vkr_pipeline_garbage *garbage = calloc(1, sizeof(*garbage));
++   if (!garbage) {
++      while (!list_is_empty(&queue->incomplete))
++         cnd_wait(&queue->done_cond, &queue->mutex);
++      mtx_unlock(&queue->mutex);
++      return false;
++   }
++
++   garbage->type = obj->type;
++   garbage->handle = obj->handle.u64;
++   garbage->seq = queue->next_seq;
++   list_addtail(&garbage->head, &queue->garbage);
++   mtx_unlock(&queue->mutex);
++
++   vkr_device_remove_object(ctx, dev, obj);
++   return true;
++}
+diff --git a/src/venus/vkr_pipeline_queue.h b/src/venus/vkr_pipeline_queue.h
+new file mode 100644
+index 0000000..d6817bc
+--- /dev/null
++++ b/src/venus/vkr_pipeline_queue.h
+@@ -0,0 +1,46 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef VKR_PIPELINE_QUEUE_H
++#define VKR_PIPELINE_QUEUE_H
++
++#include "vkr_common.h"
++
++#include "venus-protocol/vn_protocol_renderer_pipeline.h"
++
++struct vkr_pipeline;
++struct vkr_pipeline_queue;
++
++struct vkr_pipeline_queue *
++vkr_pipeline_queue_create(void);
++
++void
++vkr_pipeline_queue_destroy(struct vkr_device *dev);
++
++bool
++vkr_pipeline_queue_submit_graphics(struct vn_dispatch_context *dispatch,
++                                   struct vkr_device *dev,
++                                   const struct vn_command_vkCreateGraphicsPipelines *args);
++
++bool
++vkr_pipeline_queue_submit_compute(struct vn_dispatch_context *dispatch,
++                                  struct vkr_device *dev,
++                                  const struct vn_command_vkCreateComputePipelines *args);
++
++void
++vkr_pipeline_queue_wait_pipeline(struct vkr_device *dev,
++                                 struct vkr_pipeline *pipeline,
++                                 const char *reason);
++
++void
++vkr_pipeline_queue_wait_cache(struct vkr_device *dev,
++                              VkPipelineCache driver_cache,
++                              const char *reason);
++
++bool
++vkr_pipeline_queue_defer_destroy(struct vkr_context *ctx,
++                                 struct vkr_device *dev,
++                                 struct vkr_object *obj);
++
++#endif /* VKR_PIPELINE_QUEUE_H */
+diff --git a/src/venus/vkr_render_pass.c b/src/venus/vkr_render_pass.c
+index 0cb3d70..4cbb960 100644
+--- a/src/venus/vkr_render_pass.c
++++ b/src/venus/vkr_render_pass.c
+@@ -5,6 +5,7 @@
+ 
+ #include "vkr_render_pass.h"
+ 
++#include "vkr_pipeline_queue.h"
+ #include "vkr_render_pass_gen.h"
+ 
+ static void
+@@ -44,6 +45,11 @@ static void
+ vkr_dispatch_vkDestroyRenderPass(struct vn_dispatch_context *dispatch,
+                                  struct vn_command_vkDestroyRenderPass *args)
+ {
++   struct vkr_render_pass *pass = vkr_render_pass_from_handle(args->renderPass);
++   if (pass && vkr_pipeline_queue_defer_destroy(
++                  dispatch->data, vkr_device_from_handle(args->device), &pass->base))
++      return;
++
+    vkr_render_pass_destroy_and_remove(dispatch->data, args);
+ }
+ 
+diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
+index dc6b578..7e4b1ab 100644
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -227,6 +227,7 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
+    vkr_cs_decoder_set_buffer_stream(dec, buffer, size);
+ 
+    while (vkr_cs_decoder_has_command(dec)) {
++      vkr_cs_decoder_begin_command(dec);
+       vn_dispatch_command(&ring->dispatch);
+       if (vkr_cs_decoder_get_fatal(dec)) {
+          vkr_log("ring_submit_cmd: vn_dispatch_command failed");
+diff --git a/src/venus/vkr_transport.c b/src/venus/vkr_transport.c
+index 85c0294..31f2aaf 100644
+--- a/src/venus/vkr_transport.c
++++ b/src/venus/vkr_transport.c
+@@ -80,6 +80,7 @@ vkr_dispatch_vkExecuteCommandStreamsMESA(
+       }
+ 
+       while (vkr_cs_decoder_has_command(dec)) {
++         vkr_cs_decoder_begin_command(dec);
+          vn_dispatch_command(dispatch);
+          if (vkr_context_get_fatal(ctx))
+             break;
