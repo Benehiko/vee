@@ -795,10 +795,10 @@ arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
 # is fed verbatim to the chrooted bash, which runs with -eu disabled.
 arch-chroot /mnt bash <<'BOOTORDER' || true
 set +eu
-grub_num=$(efibootmgr 2>/dev/null | grep -i "GRUB" | grep -o "Boot[0-9A-F]*" | head -1 | grep -o "[0-9A-F]*" || true)
+grub_num=$(efibootmgr 2>/dev/null | grep -i "GRUB" | grep -oE "^Boot[0-9A-F]{4}" | head -1 | cut -c5- || true)
 if [ -n "$grub_num" ]; then
   efibootmgr --quiet --bootorder "$grub_num" || true
-  efibootmgr 2>/dev/null | grep "^Boot[0-9A-F]*" | grep -v "Boot${grub_num}" | grep -o "Boot[0-9A-F]*" | while read entry; do
+  efibootmgr 2>/dev/null | grep -oE "^Boot[0-9A-F]{4}" | grep -v "Boot${grub_num}" | while read entry; do
     num="${entry#Boot}"
     efibootmgr --quiet --delete-bootnum --bootnum "$num" || true
   done
@@ -950,7 +950,8 @@ file_check wireplumber-vm-alsa /etc/wireplumber/wireplumber.conf.d/99-vm-alsa.co
 # Sunshine user service (runs under gamer user, enabled via linger)
 VEEUSER=$(id -nu 1000 2>/dev/null || echo gamer)
 VEEUID=$(id -u "$VEEUSER" 2>/dev/null || echo 1000)
-sunshine_enabled=$(sudo -u "$VEEUSER" XDG_RUNTIME_DIR="/run/user/$VEEUID" systemctl --user is-enabled sunshine 2>/dev/null || echo "not-found")
+sunshine_enabled=$(sudo -u "$VEEUSER" XDG_RUNTIME_DIR="/run/user/$VEEUID" systemctl --user is-enabled sunshine 2>/dev/null || true)
+sunshine_enabled=${sunshine_enabled:-unknown}
 if [[ "$sunshine_enabled" == "enabled" ]]; then
   checks+=("{\"name\":\"svc-user:sunshine\",\"ok\":true,\"detail\":\"enabled\"}")
 else
@@ -986,7 +987,8 @@ else
 fi
 
 # fstab >= 2 real entries
-fstab_lines=$(grep -vc '^\s*#\|^\s*$' /etc/fstab 2>/dev/null || echo 0)
+fstab_lines=$(grep -vc '^\s*#\|^\s*$' /etc/fstab 2>/dev/null || true)
+fstab_lines=${fstab_lines:-0}
 if [[ "$fstab_lines" -ge 2 ]]; then
   checks+=("{\"name\":\"fstab\",\"ok\":true,\"detail\":\"$fstab_lines entries\"}")
 else

@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Benehiko/vee/internal/backend"
@@ -57,6 +58,9 @@ func (m *Manager) Screenshot(ctx context.Context, name string) (data []byte, wid
 	ppmPath := filepath.Join(tmpDir, "screen.ppm")
 
 	if _, err := m.QMPExecute(ctx, name, "screendump", map[string]any{"filename": ppmPath}, 5*time.Second); err != nil {
+		if strings.Contains(err.Error(), "no surface") {
+			return nil, 0, 0, "", fmt.Errorf("QEMU has no picture to capture: the display of VM %q is off, or is drawn on the host's GPU in the VM's window (%w)", name, err)
+		}
 		return nil, 0, 0, "", fmt.Errorf("screendump: %w", err)
 	}
 	raw, err := os.ReadFile(ppmPath) //nolint:gosec // path is built above in a fresh MkdirTemp dir
