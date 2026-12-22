@@ -548,6 +548,9 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 		} else if retried {
 			result = res2
 		}
+		if err := m.checkLaunched(cfg, result.PID, virtiofsdPIDs); err != nil {
+			return err
+		}
 		fgState := &VMState{
 			PID:          result.PID,
 			Backend:      string(cfg.BackendName()),
@@ -600,6 +603,9 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 		return rerr
 	} else if retried {
 		result = res2
+	}
+	if err := m.checkLaunched(cfg, result.PID, virtiofsdPIDs); err != nil {
+		return err
 	}
 
 	newState := &VMState{
