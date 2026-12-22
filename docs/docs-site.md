@@ -30,15 +30,37 @@ hugo --minify         # produce the static site under site/public/
 
 Hugo must be the **extended** edition (the theme uses SCSS).
 
+## Pages for agents
+
+<https://vee.benehiko.com/llms.txt> lists every page as plain Markdown. A page's
+Markdown address is its normal address with `.md` in place of the trailing slash:
+`/commands/create/` becomes `/commands/create.md`.
+
+`cmd/site-markdown` writes these files from `site/content/`, after Hugo has built
+the site:
+
+```sh
+go run ./cmd/site-markdown    # writes llms.txt and the .md pages to site/public/
+```
+
+New pages appear on their own. A page's description in `llms.txt` is the first
+sentence of its text. The program turns shortcodes and internal links into plain
+Markdown, and fails on a shortcode it does not know or a link that leads to no
+page. `go test ./cmd/site-markdown` makes the same check on every pull request.
+
+`hugo server` does not serve these files. `site/static/_headers` tells Cloudflare
+to send them as plain text in UTF-8.
+
 ## Deployment
 
 Deployment is automated by
 [`.github/workflows/docs.yml`](../.github/workflows/docs.yml). On a push to `main`
-that touches `site/**` (or the workflow itself), CI:
+that touches `site/**`, `cmd/site-markdown/**` or the workflow itself, CI:
 
 1. Checks out the repo and sets up Go (for Hugo modules) and Hugo extended.
 2. Runs `hugo --minify` in `site/` to build the static site into `site/public/`.
-3. Deploys the site to the Cloudflare Worker **`vee`** via
+3. Runs `cmd/site-markdown` to add `llms.txt` and the Markdown pages.
+4. Deploys the site to the Cloudflare Worker **`vee`** via
    [`cloudflare/wrangler-action`](https://github.com/cloudflare/wrangler-action)
    (`wrangler deploy`), which uploads `site/public/` as the Worker's static
    assets (see the `[assets]` binding in `site/wrangler.toml`).

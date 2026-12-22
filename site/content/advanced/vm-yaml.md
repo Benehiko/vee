@@ -170,7 +170,7 @@ needs a socket type macOS lacks. vee rejects `venus: true` there at create and
 at start unless the VM sets its own `qemu_binary`.
 
 On a macOS host, `mode: virtio` emits `virtio-gpu-gl-pci` with `-display cocoa,gl=es`;
-`mode: passthrough` is rejected (VFIO is Linux-only). See [docs/macos.md](../../../docs/macos.md).
+`mode: passthrough` is rejected (VFIO is Linux-only). See [docs/macos.md](https://github.com/Benehiko/vee/blob/main/docs/macos.md).
 
 ### uefi
 
