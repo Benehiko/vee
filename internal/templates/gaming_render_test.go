@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -130,10 +131,8 @@ func TestGamingArchDisplay(t *testing.T) {
 	if cfg.SPICE != nil {
 		t.Error("virtio VM has SPICE, which replaces the accelerated window with a 2D adapter")
 	}
-	for _, s := range cfg.Services {
-		if s.Protocol == vm.ServiceSPICE {
-			t.Error("virtio VM lists a SPICE service it does not run")
-		}
+	if len(cfg.Services) != 0 {
+		t.Errorf("virtio VM lists services it does not run: %+v", cfg.Services)
 	}
 
 	cfg = &vm.VMConfig{GPU: vm.GPUConfig{Mode: vm.GPUPassthrough}}
@@ -152,6 +151,35 @@ func TestGamingChecksMatchDisplay(t *testing.T) {
 		for _, check := range []string{"vulkan-radv", "spice-vdagent-chardev"} {
 			if got := strings.Contains(files[0].Content, check); got != passthrough {
 				t.Errorf("passthrough=%v: install has the %s check = %v", passthrough, check, got)
+			}
+		}
+	}
+}
+
+func TestGamingFirstBoot(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		files, _ := archGamingSetup("alano", "s3cr3t", nil, "vm", GamingOptions{Passthrough: passthrough})
+		install := files[0].Content
+		_, rest, _ := strings.Cut(install, "<<'FBEOF'\n")
+		firstBoot, _, ok := strings.Cut(rest, "\nFBEOF\n")
+		if !ok {
+			t.Fatal("no first-boot script")
+		}
+		if strings.Contains(firstBoot, "/mnt") {
+			t.Errorf("passthrough=%v: first boot writes to /mnt, which exists only during the install", passthrough)
+		}
+		if got := strings.Contains(install, "sunshine"); got != passthrough {
+			t.Errorf("passthrough=%v: install mentions sunshine = %v", passthrough, got)
+		}
+		bash, err := exec.LookPath("bash")
+		if err != nil {
+			continue
+		}
+		for name, script := range map[string]string{"install": install, "first boot": firstBoot} {
+			cmd := exec.CommandContext(t.Context(), bash, "-n") //nolint:gosec // G204: checks the syntax of a generated script.
+			cmd.Stdin = strings.NewReader(script)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("passthrough=%v: %s script has a syntax error: %v\n%s", passthrough, name, err, out)
 			}
 		}
 	}

@@ -3,7 +3,7 @@ title: gaming-arch
 weight: 50
 ---
 
-Arch Linux + KDE Plasma (Wayland) + Steam gaming VM. Boots the Arch ISO, runs a full in-guest install to a new disk, and installs Sunshine for game streaming. Runs with virtio-gpu by default, or GPU passthrough when you pass a PCI address.
+Arch Linux + KDE Plasma (Wayland) + Steam gaming VM. Boots the Arch ISO, and runs a full in-guest install to a new disk. Passthrough VMs also get Sunshine for game streaming. Runs with virtio-gpu by default, or GPU passthrough when you pass a PCI address.
 
 ## Prerequisites
 
@@ -127,6 +127,24 @@ applies on the next start.
 
 ## Streaming & tuning
 
-The guest installs Sunshine (HTTPS on port `47991`) for Moonlight streaming, plus gaming performance tuning: real-time priority / memlock limits, hugepages, a low-latency PipeWire quantum, SDDM autologin, and a serial console. A self-verifying `vee-check` health script is installed for [`vee check`]({{< relref "/commands/check" >}}).
+The guest gets gaming performance tuning: real-time priority / memlock limits, hugepages, a low-latency PipeWire quantum, SDDM autologin, and a serial console. A self-verifying `vee-check` health script is installed for [`vee check`]({{< relref "/commands/check" >}}).
 
-See [Gaming Setup]({{< relref "/gpu-passthrough/gaming-setup" >}}) for the full Sunshine + Moonlight walkthrough.
+### Sunshine
+
+With passthrough, the guest builds and starts Sunshine on its first boot, with
+its web UI at `https://<vm-ip>:47991`. See
+[Gaming Setup]({{< relref "/gpu-passthrough/gaming-setup" >}}) for the full
+Sunshine + Moonlight walkthrough.
+
+Without passthrough you play in the VM's window, so vee does not install
+Sunshine. To add it yourself, run this in the VM's desktop session:
+
+```sh
+yay -S sunshine
+systemctl --user enable --now sunshine
+```
+
+`yay` compiles Sunshine, which ran out of memory in a VM with 4 GB. Sunshine's
+own defaults apply: its web UI is at `https://localhost:47990` in the guest.
+Moonlight must be able to reach the VM, so use a bridge NIC. Streaming from a
+virtio-gpu guest is untested.
