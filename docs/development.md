@@ -16,6 +16,24 @@ The pre-commit hook lives in `.githooks/`. It runs only when Go files are staged
 and checks the format, the linter and the build. `git commit --no-verify` skips
 it for one commit.
 
+## Tools from Nix
+
+The flake has two shells:
+
+- `nix develop .#native` has Meson, Ninja, pkg-config, and Python with PyYAML,
+  for building virglrenderer.
+- `nix develop` adds Go, golangci-lint, ShellCheck and Make.
+
+`flake.lock` pins every tool by hash, so each checkout of a commit gets the same
+ones, and nothing comes from pip. `nix flake update` moves the pins. Nix needs
+`experimental-features = nix-command flakes` in `nix.conf`.
+
+On a Mac both shells set `CC` and `CXX` to Apple's compiler, which Nix does not
+pin. Install it with `xcode-select --install`.
+
+`scripts/build-qemu-macos.sh` still installs its libraries with Homebrew, so the
+QEMU bundle is not pinned yet.
+
 ## Apple Silicon
 
 `make build` and `make install` also build `vee-vz-helper`, the binary that hosts
