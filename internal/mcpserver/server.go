@@ -762,9 +762,17 @@ func (s *server) startAndWait(ctx context.Context, name string, timeout time.Dur
 		}, nil
 	}
 
+	installing := s.mgr.InstallingFromScript(name)
 	if err := s.mgr.WaitReady(ctx, name, timeout); err != nil {
 		return vmStartOut{Name: name, Status: "started"},
 			fmt.Errorf("VM started but readiness wait failed: %w", err)
+	}
+	if installing {
+		return vmStartOut{
+			Name:    name,
+			Status:  "install-complete",
+			Message: "install pass finished and the VM powered off; call vm_start again to boot it",
+		}, nil
 	}
 
 	out := vmStartOut{Name: name, Status: "running"}

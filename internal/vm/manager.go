@@ -548,6 +548,9 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 		} else if retried {
 			result = res2
 		}
+		if err := m.checkLaunched(cfg, result.PID, virtiofsdPIDs); err != nil {
+			return err
+		}
 		fgState := &VMState{
 			PID:          result.PID,
 			Backend:      string(cfg.BackendName()),
@@ -579,6 +582,7 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 				return ctx.Err()
 			case <-ticker.C:
 				if !isAlive(result.PID) {
+					fgState.InstallState = m.stoppedInstallState(name, cfg, fgState)
 					fgState.Running = false
 					_ = m.saveState(name, fgState)
 					return nil
@@ -600,6 +604,9 @@ func (m *Manager) Start(ctx context.Context, name string, foreground bool, opts 
 		return rerr
 	} else if retried {
 		result = res2
+	}
+	if err := m.checkLaunched(cfg, result.PID, virtiofsdPIDs); err != nil {
+		return err
 	}
 
 	newState := &VMState{
@@ -820,8 +827,12 @@ func (m *Manager) WaitReadyWithPhases(ctx context.Context, name string, timeout 
 			}
 		}
 		authTier := probeKey != nil
+		installing := runsScriptedInstall(cfg, state)
 
 		probe := func() bool {
+			if installing {
+				return false
+			}
 			if authTier {
 				host, port, endpointErr := m.guestSSHEndpoint(watchCtx, cfg, state)
 				if endpointErr != nil {
@@ -865,6 +876,18 @@ func (m *Manager) WaitReadyWithPhases(ctx context.Context, name string, timeout 
 				errCh <- fmt.Errorf("VM %q boot failed: %s", name, strings.TrimSpace(ev.PanicLine))
 				return
 			case t := <-ticker.C:
+				if installing && !isAlive(state.PID) {
+					if !m.scriptedInstallDone(name) {
+						errCh <- fmt.Errorf("VM %q stopped before its install finished (log: %s); vee start %s runs the install again", name, serialLogPath, name)
+						return
+					}
+					m.recordGuestShutdown(name)
+					if s, lerr := m.loadState(name); lerr == nil && s.Running {
+						m.cleanupStaleVM(name, cfg, s)
+					}
+					errCh <- nil
+					return
+				}
 				if !isAlive(state.PID) {
 					// A guest-initiated poweroff during the install pass is
 					// expected — install.sh ends with `poweroff`. Treat it as
@@ -881,6 +904,10 @@ func (m *Manager) WaitReadyWithPhases(ctx context.Context, name string, timeout 
 					return
 				}
 				if t.After(deadline) {
+					if installing {
+						errCh <- fmt.Errorf("VM %q is still installing after %s; it powers off when it is done (log: %s)", name, timeout, serialLogPath)
+						return
+					}
 					if authTier {
 						errCh <- fmt.Errorf("VM %q did not answer an authenticated SSH probe as %q within %s — check: vee logs %s", name, probeUser, timeout, name)
 						return
@@ -1200,12 +1227,8 @@ func (m *Manager) stopWithReason(ctx context.Context, name, reason string) error
 	}
 
 	// Preserve install state across stop; pending → ready on shutdown.
-	installState := state.InstallState
-	if installState == InstallStatePending {
-		installState = InstallStateReady
-	}
 	preserved := &VMState{
-		InstallState:       installState,
+		InstallState:       m.stoppedInstallState(name, cfg, state),
 		InstalledAt:        state.InstalledAt,
 		DesiredState:       desiredStateForReason(reason),
 		LastShutdownReason: reason,
@@ -1252,19 +1275,16 @@ func (m *Manager) forceStopWithReason(_ context.Context, name, reason string) er
 		}
 	}
 
-	if cfg, cfgErr := m.loadConfig(name); cfgErr == nil && cfg.Hostname != "" {
+	cfg, cfgErr := m.loadConfig(name)
+	if cfgErr == nil && cfg.Hostname != "" {
 		if unregErr := UnregisterHostname(cfg.Hostname); unregErr != nil {
 			m.provider.Logger().Warn("hostname unregistration failed",
 				zap.String("hostname", cfg.Hostname), zap.Error(unregErr))
 		}
 	}
 
-	installState := state.InstallState
-	if installState == InstallStatePending {
-		installState = InstallStateReady
-	}
 	preserved := &VMState{
-		InstallState:       installState,
+		InstallState:       m.stoppedInstallState(name, cfg, state),
 		InstalledAt:        state.InstalledAt,
 		DesiredState:       desiredStateForReason(reason),
 		LastShutdownReason: reason,
@@ -1334,15 +1354,10 @@ func (m *Manager) StopAllRunning(ctx context.Context, perVMTimeout time.Duration
 // restart. LastShutdownReason is preserved if already set (e.g. by the QMP
 // shutdown watcher noting a guest-initiated poweroff); otherwise the exit is
 // recorded as a crash so the daemon can decide whether to restart.
-func (m *Manager) cleanupStaleVM(name string, _ *VMConfig, state *VMState) {
+func (m *Manager) cleanupStaleVM(name string, cfg *VMConfig, state *VMState) {
 	preserved := &VMState{}
 	if state != nil {
-		// A pending VM that ran long enough to shut down has completed its install.
-		installState := state.InstallState
-		if installState == InstallStatePending {
-			installState = InstallStateReady
-		}
-		preserved.InstallState = installState
+		preserved.InstallState = m.stoppedInstallState(name, cfg, state)
 		preserved.InstalledAt = state.InstalledAt
 		preserved.DesiredState = state.DesiredState
 		preserved.LastShutdownReason = state.LastShutdownReason

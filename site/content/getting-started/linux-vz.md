@@ -19,7 +19,7 @@ the backend flag switches the machine that boots it.
 
 ## Why
 
-The main reason is **vsock**. The bundled macOS QEMU is a plain-HVF build with
+The main reason is **vsock**. The bundled macOS QEMU has
 no vsock device, and QEMU's vsock is vhost-only (a Linux/KVM feature), so a
 QEMU Linux guest on a macOS host can never have a host↔guest vsock channel.
 Virtualization.framework provides one natively (`VZVirtioSocketDevice`), so

@@ -164,20 +164,7 @@ func NewGamingArchConfig(ctx context.Context, p provider.Provider, name string, 
 		CreatedAt:  time.Now(),
 	}
 
-	// SPICE is always the display path for gaming-arch — either directly for
-	// virtio GPU, or as the KasmVNC capture surface for passthrough GPU.
-	cfg.SPICE = &vm.SPICEConfig{Port: 0, DisableTicketing: true}
-	cfg.Services = []vm.ServiceEntry{
-		{Name: "spice", Port: 0, Protocol: vm.ServiceSPICE},        // port filled by manager
-		{Name: "sunshine", Port: 47991, Protocol: vm.ServiceHTTPS}, // web UI = streaming port + 1
-	}
-
-	if opts.Passthrough {
-		// Add a secondary virtio-gpu alongside the VFIO GPU for SPICE display.
-		// KasmVNC service is not installed in-guest yet — see kasmvncSetup below.
-		cfg.VGA = "none"
-		cfg.ExtraDevices = []string{"virtio-gpu-pci,edid=on,xres=1920,yres=1080"}
-	}
+	setGamingArchDisplay(cfg, opts.Passthrough)
 
 	if opts.VirtiofsMountDir != "" {
 		cfg.VirtiofsMounts = []vm.VirtiofsMount{
@@ -186,6 +173,21 @@ func NewGamingArchConfig(ctx context.Context, p provider.Provider, name string, 
 	}
 
 	return cfg, nil
+}
+
+func setGamingArchDisplay(cfg *vm.VMConfig, passthrough bool) {
+	if !passthrough {
+		return
+	}
+	// Add a secondary virtio-gpu alongside the VFIO GPU for SPICE display.
+	// KasmVNC service is not installed in-guest yet — see kasmvncSetup below.
+	cfg.VGA = "none"
+	cfg.ExtraDevices = []string{"virtio-gpu-pci,edid=on,xres=1920,yres=1080"}
+	cfg.SPICE = &vm.SPICEConfig{Port: 0, DisableTicketing: true}
+	cfg.Services = []vm.ServiceEntry{
+		{Name: "spice", Port: 0, Protocol: vm.ServiceSPICE},        // port filled by manager
+		{Name: "sunshine", Port: 47991, Protocol: vm.ServiceHTTPS}, // web UI = streaming port + 1
+	}
 }
 
 // NewGamingBazziteConfig builds a VMConfig for a Bazzite gaming VM.
@@ -286,6 +288,83 @@ func NewGamingBazziteConfig(ctx context.Context, p provider.Provider, name strin
 	return cfg, nil
 }
 
+const gamingSunshineSetup = `
+echo "==> vee-firstboot: stage=sunshine-install"
+# Install sunshine from AUR using yay (installed at image build time).
+sudo -u "$VEEUSER" yay -S --noconfirm --answerdiff None --answerclean None sunshine
+
+echo "==> vee-firstboot: stage=sunshine-config"
+SUNSHINE_CONF_DIR="/home/$VEEUSER/.config/sunshine"
+mkdir -p "$SUNSHINE_CONF_DIR"
+
+# Sane defaults: KMS capture for amdgpu passthrough, VAAPI encoder on the
+# passthrough GPU render node (renderD129 — renderD128 is virtio-gpu).
+# Sunshine's web UI listens on port+1, so port=47990 → web UI on 47991.
+cat > "$SUNSHINE_CONF_DIR/sunshine.conf" <<'SEOF'
+# Sunshine configuration — managed by vee
+port = 47990
+capture = kms
+encoder = vaapi
+adapter_name = /dev/dri/renderD129
+sunshine_name = vee-gaming
+min_log_level = info
+SEOF
+
+# Force VAAPI to use the passthrough GPU render node, not virtio-gpu.
+mkdir -p "/home/$VEEUSER/.config/systemd/user/sunshine.service.d"
+cat > "/home/$VEEUSER/.config/systemd/user/sunshine.service.d/vaapi-amd.conf" <<'SEOF'
+[Service]
+Environment=LIBVA_DRM_DEVICE=/dev/dri/renderD129
+Environment=LIBVA_DRIVER_NAME=radeonsi
+SEOF
+chown -R "$VEEUSER:$VEEUSER" "$SUNSHINE_CONF_DIR" "/home/$VEEUSER/.config/systemd"
+
+echo "==> vee-firstboot: stage=sunshine-enable"
+loginctl enable-linger "$VEEUSER"
+VEEUID=$(id -u "$VEEUSER")
+sudo -u "$VEEUSER" systemctl --user enable sunshine
+sudo -u "$VEEUSER" XDG_RUNTIME_DIR="/run/user/$VEEUID" systemctl --user start sunshine || true`
+
+const gamingVFIOChecks = `pkg_check sunshine
+
+# Sunshine user service (runs under gamer user, enabled via linger)
+VEEUSER=$(id -nu 1000 2>/dev/null || echo gamer)
+VEEUID=$(id -u "$VEEUSER" 2>/dev/null || echo 1000)
+sunshine_enabled=$(sudo -u "$VEEUSER" XDG_RUNTIME_DIR="/run/user/$VEEUID" systemctl --user is-enabled sunshine 2>/dev/null || true)
+sunshine_enabled=${sunshine_enabled:-unknown}
+if [[ "$sunshine_enabled" == "enabled" ]]; then
+  checks+=("{\"name\":\"svc-user:sunshine\",\"ok\":true,\"detail\":\"enabled\"}")
+else
+  checks+=("{\"name\":\"svc-user:sunshine\",\"ok\":false,\"detail\":\"enabled=$sunshine_enabled\"}")
+fi
+file_check sunshine-conf "/home/$VEEUSER/.config/sunshine/sunshine.conf"
+
+# Vulkan: verify radv can enumerate the amdgpu device.
+# Arch Mesa 26 ships with -D amdgpu-virtio=true which breaks Vulkan on VFIO
+# passthrough GPUs — radv routes init through vdrm_device_connect which fails
+# on non-virtio fds. The fix is to rebuild mesa with -D amdgpu-virtio=false.
+# Run as the user so DISPLAY/Wayland env isn't needed — we just check enumeration.
+vulkan_out=$(vulkaninfo --summary 2>&1 || true)
+if echo "$vulkan_out" | grep -q "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"; then
+  gpu_name=$(echo "$vulkan_out" | grep "deviceName" | head -1 | awk -F'= ' '{print $2}' | xargs)
+  checks+=("{\"name\":\"vulkan-radv\",\"ok\":true,\"detail\":\"$gpu_name\"}")
+elif echo "$vulkan_out" | grep -q "vdrm_device_connect failed"; then
+  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"amdgpu-virtio Mesa bug — rebuild mesa with -D amdgpu-virtio=false (see docs/gpu-passthrough-gaming.md)\"}")
+else
+  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"no discrete GPU in Vulkan enumeration\"}")
+fi
+
+# SPICE vdagent: the virtio-serial port must be present as a chardev.
+# The kernel exposes it as /dev/virtio-ports/com.redhat.spice.0 (symlink to
+# the vportNpM device). Its presence proves QEMU wired up the SPICE vdagent
+# chardev and the guest kernel loaded the virtio-serial driver.
+if [[ -e /dev/virtio-ports/com.redhat.spice.0 ]]; then
+  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":true,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 present\"}")
+else
+  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":false,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 missing\"}")
+fi
+`
+
 // archGamingSetup returns cloud-init write_files and runcmd for Arch gaming VMs.
 //
 // The live Arch ISO has only a 256M tmpfs root — package installation must
@@ -294,10 +373,11 @@ func NewGamingBazziteConfig(ctx context.Context, p provider.Provider, name strin
 // so vee can eject the ISO and boot from the installed disk.
 func archGamingSetup(user, password string, sshKeys []string, hostname string, opts GamingOptions) ([]vm.CloudInitWriteFile, []string) {
 	gpuPkgs := "mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon vulkan-icd-loader lib32-vulkan-icd-loader vulkan-tools"
-	if !opts.Passthrough {
+	nvidia := opts.Passthrough && opts.GPUVendor == GPUVendorNvidia
+	switch {
+	case !opts.Passthrough:
 		gpuPkgs += " vulkan-virtio lib32-vulkan-mesa-layers"
-	}
-	if opts.GPUVendor == GPUVendorNvidia {
+	case nvidia:
 		gpuPkgs = "nvidia nvidia-utils lib32-nvidia-utils vulkan-icd-loader lib32-vulkan-icd-loader vulkan-tools"
 	}
 
@@ -358,8 +438,13 @@ UEOF`
 	}
 
 	nvidiaSetup := ""
-	if opts.GPUVendor == GPUVendorNvidia {
+	if nvidia {
 		nvidiaSetup = `arch-chroot /mnt systemctl enable nvidia-persistenced`
+	}
+
+	sunshineSetup, vfioChecks := "", ""
+	if opts.Passthrough {
+		sunshineSetup, vfioChecks = gamingSunshineSetup, gamingVFIOChecks
 	}
 
 	installScript := fmt.Sprintf(`#!/bin/bash
@@ -659,35 +744,26 @@ systemctl enable --now systemd-journal-upload
 sysctl --system
 
 VEEUSER=$(id -nu 1000 2>/dev/null || echo gamer)
+install -d -o "$VEEUSER" -g "$VEEUSER" "/home/$VEEUSER/.config"
 
-echo "==> vee-firstboot: stage=sunshine-install"
-# Install sunshine from AUR using yay (installed at image build time).
-sudo -u "$VEEUSER" yay -S --noconfirm --answerdiff None --answerclean None sunshine
-
-echo "==> vee-firstboot: stage=sunshine-config"
-SUNSHINE_CONF_DIR="/home/$VEEUSER/.config/sunshine"
-mkdir -p "$SUNSHINE_CONF_DIR"
-
-# Sane defaults: KMS capture for amdgpu passthrough, VAAPI encoder on the
-# passthrough GPU render node (renderD129 — renderD128 is virtio-gpu).
-# Sunshine's web UI listens on port+1, so port=47990 → web UI on 47991.
-cat > "$SUNSHINE_CONF_DIR/sunshine.conf" <<'SEOF'
-# Sunshine configuration — managed by vee
-port = 47990
-capture = kms
-encoder = vaapi
-adapter_name = /dev/dri/renderD129
-sunshine_name = vee-gaming
-min_log_level = info
-SEOF
-
-# Force VAAPI to use the passthrough GPU render node, not virtio-gpu.
-mkdir -p "/home/$VEEUSER/.config/systemd/user/sunshine.service.d"
-cat > "/home/$VEEUSER/.config/systemd/user/sunshine.service.d/vaapi-amd.conf" <<'SEOF'
+# PipeWire RT priority drop-ins — rtkit grants elevated scheduling but only
+# after PipeWire's direct setpriority() attempt fails. The drop-ins ensure
+# the unit has sufficient RLIMIT_NICE/RLIMIT_RTPRIO for rtkit to act on.
+mkdir -p "/home/$VEEUSER/.config/systemd/user/pipewire.service.d"
+cat > "/home/$VEEUSER/.config/systemd/user/pipewire.service.d/99-limits.conf" <<'SEOF'
 [Service]
-Environment=LIBVA_DRM_DEVICE=/dev/dri/renderD129
-Environment=LIBVA_DRIVER_NAME=radeonsi
+LimitNICE=-11
+LimitRTPRIO=99
+LimitMEMLOCK=infinity
 SEOF
+mkdir -p "/home/$VEEUSER/.config/systemd/user/wireplumber.service.d"
+cp "/home/$VEEUSER/.config/systemd/user/pipewire.service.d/99-limits.conf" \
+   "/home/$VEEUSER/.config/systemd/user/wireplumber.service.d/99-limits.conf"
+
+chown -R "$VEEUSER:$VEEUSER" "/home/$VEEUSER/.config/systemd"
+%s
+FBEOF
+chmod +x /mnt/etc/vee-firstboot.sh
 
 # Hide the virtio-gpu *render* node from Vulkan (passthrough VMs only).
 #
@@ -712,30 +788,6 @@ SEOF
 # valid GPUs"), which also kills the virgl/Venus path.
 %s
 
-# PipeWire RT priority drop-ins — rtkit grants elevated scheduling but only
-# after PipeWire's direct setpriority() attempt fails. The drop-ins ensure
-# the unit has sufficient RLIMIT_NICE/RLIMIT_RTPRIO for rtkit to act on.
-mkdir -p "/home/$VEEUSER/.config/systemd/user/pipewire.service.d"
-cat > "/home/$VEEUSER/.config/systemd/user/pipewire.service.d/99-limits.conf" <<'SEOF'
-[Service]
-LimitNICE=-11
-LimitRTPRIO=99
-LimitMEMLOCK=infinity
-SEOF
-mkdir -p "/home/$VEEUSER/.config/systemd/user/wireplumber.service.d"
-cp "/home/$VEEUSER/.config/systemd/user/pipewire.service.d/99-limits.conf" \
-   "/home/$VEEUSER/.config/systemd/user/wireplumber.service.d/99-limits.conf"
-
-chown -R "$VEEUSER:$VEEUSER" "$SUNSHINE_CONF_DIR" "/home/$VEEUSER/.config/systemd"
-
-echo "==> vee-firstboot: stage=sunshine-enable"
-loginctl enable-linger "$VEEUSER"
-VEEUID=$(id -u "$VEEUSER")
-sudo -u "$VEEUSER" systemctl --user enable sunshine
-sudo -u "$VEEUSER" XDG_RUNTIME_DIR="/run/user/$VEEUID" systemctl --user start sunshine || true
-FBEOF
-chmod +x /mnt/etc/vee-firstboot.sh
-
 %s
 
 echo "==> vee-install: stage=services"
@@ -759,10 +811,10 @@ arch-chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
 # is fed verbatim to the chrooted bash, which runs with -eu disabled.
 arch-chroot /mnt bash <<'BOOTORDER' || true
 set +eu
-grub_num=$(efibootmgr 2>/dev/null | grep -i "GRUB" | grep -o "Boot[0-9A-F]*" | head -1 | grep -o "[0-9A-F]*" || true)
+grub_num=$(efibootmgr 2>/dev/null | grep -i "GRUB" | grep -oE "^Boot[0-9A-F]{4}" | head -1 | cut -c5- || true)
 if [ -n "$grub_num" ]; then
   efibootmgr --quiet --bootorder "$grub_num" || true
-  efibootmgr 2>/dev/null | grep "^Boot[0-9A-F]*" | grep -v "Boot${grub_num}" | grep -o "Boot[0-9A-F]*" | while read entry; do
+  efibootmgr 2>/dev/null | grep -oE "^Boot[0-9A-F]{4}" | grep -v "Boot${grub_num}" | while read entry; do
     num="${entry#Boot}"
     efibootmgr --quiet --delete-bootnum --bootnum "$num" || true
   done
@@ -905,22 +957,10 @@ pkg_check pipewire
 pkg_check wireplumber
 pkg_check gamemode
 pkg_check yay
-pkg_check sunshine
 
 # PipeWire VM audio tuning — verify config files are in place
 file_check pipewire-vm-quantum /etc/pipewire/pipewire.conf.d/99-vm-quantum.conf
 file_check wireplumber-vm-alsa /etc/wireplumber/wireplumber.conf.d/99-vm-alsa.conf
-
-# Sunshine user service (runs under gamer user, enabled via linger)
-VEEUSER=$(id -nu 1000 2>/dev/null || echo gamer)
-VEEUID=$(id -u "$VEEUSER" 2>/dev/null || echo 1000)
-sunshine_enabled=$(sudo -u "$VEEUSER" XDG_RUNTIME_DIR="/run/user/$VEEUID" systemctl --user is-enabled sunshine 2>/dev/null || echo "not-found")
-if [[ "$sunshine_enabled" == "enabled" ]]; then
-  checks+=("{\"name\":\"svc-user:sunshine\",\"ok\":true,\"detail\":\"enabled\"}")
-else
-  checks+=("{\"name\":\"svc-user:sunshine\",\"ok\":false,\"detail\":\"enabled=$sunshine_enabled\"}")
-fi
-file_check sunshine-conf "/home/$VEEUSER/.config/sunshine/sunshine.conf"
 
 # --- Point 3: GPU/SPICE validation ------------------------------------------
 # /dev/dri must exist — virtio-gpu creates at least renderD128 at boot.
@@ -931,31 +971,7 @@ else
   checks+=("{\"name\":\"gpu-dri-nodes\",\"ok\":false,\"detail\":\"/dev/dri missing or empty\"}")
 fi
 
-# Vulkan: verify radv can enumerate the amdgpu device.
-# Arch Mesa 26 ships with -D amdgpu-virtio=true which breaks Vulkan on VFIO
-# passthrough GPUs — radv routes init through vdrm_device_connect which fails
-# on non-virtio fds. The fix is to rebuild mesa with -D amdgpu-virtio=false.
-# Run as the user so DISPLAY/Wayland env isn't needed — we just check enumeration.
-vulkan_out=$(vulkaninfo --summary 2>&1 || true)
-if echo "$vulkan_out" | grep -q "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"; then
-  gpu_name=$(echo "$vulkan_out" | grep "deviceName" | head -1 | awk -F'= ' '{print $2}' | xargs)
-  checks+=("{\"name\":\"vulkan-radv\",\"ok\":true,\"detail\":\"$gpu_name\"}")
-elif echo "$vulkan_out" | grep -q "vdrm_device_connect failed"; then
-  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"amdgpu-virtio Mesa bug — rebuild mesa with -D amdgpu-virtio=false (see docs/gpu-passthrough-gaming.md)\"}")
-else
-  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"no discrete GPU in Vulkan enumeration\"}")
-fi
-
-# SPICE vdagent: the virtio-serial port must be present as a chardev.
-# The kernel exposes it as /dev/virtio-ports/com.redhat.spice.0 (symlink to
-# the vportNpM device). Its presence proves QEMU wired up the SPICE vdagent
-# chardev and the guest kernel loaded the virtio-serial driver.
-if [[ -e /dev/virtio-ports/com.redhat.spice.0 ]]; then
-  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":true,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 present\"}")
-else
-  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":false,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 missing\"}")
-fi
-
+%s
 # Config files
 file_check sddm-autologin /etc/sddm.conf.d/autologin.conf
 
@@ -974,7 +990,8 @@ else
 fi
 
 # fstab >= 2 real entries
-fstab_lines=$(grep -vc '^\s*#\|^\s*$' /etc/fstab 2>/dev/null || echo 0)
+fstab_lines=$(grep -vc '^\s*#\|^\s*$' /etc/fstab 2>/dev/null || true)
+fstab_lines=${fstab_lines:-0}
 if [[ "$fstab_lines" -ge 2 ]]; then
   checks+=("{\"name\":\"fstab\",\"ok\":true,\"detail\":\"$fstab_lines entries\"}")
 else
@@ -993,7 +1010,7 @@ sha256sum /mnt/usr/local/bin/vee-check | awk '{print $1}' > /mnt/etc/vee-check.s
 echo "==> vee-install: stage=cleanup"
 umount -R /mnt
 echo "==> vee-install: stage=done"
-poweroff`, user, password, gpuPkgs, hostname, hostname, strings.Join(sshKeys, "\n"), hideVirtioRender, kasmvncService, nvidiaSetup, kasmvncSetup)
+poweroff`, user, password, gpuPkgs, hostname, hostname, strings.Join(sshKeys, "\n"), sunshineSetup, hideVirtioRender, kasmvncService, nvidiaSetup, kasmvncSetup, vfioChecks)
 
 	writeFiles := []vm.CloudInitWriteFile{
 		{

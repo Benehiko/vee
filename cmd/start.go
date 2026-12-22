@@ -122,7 +122,21 @@ var startCmd = &cobra.Command{
 func runStartSpinner(cmd *cobra.Command, mgr *vm.Manager, name string) error {
 	ctx := cmd.Context()
 
-	phaseCh, errCh := mgr.WaitReadyWithPhases(ctx, name, 10*time.Minute)
+	timeout := 10 * time.Minute
+	installing := mgr.InstallingFromScript(name)
+	if installing {
+		timeout = time.Hour
+		fmt.Printf("Installing %q. The VM powers off when the install is done.\n", name)
+	}
+	ready := func() {
+		if installing {
+			fmt.Printf("Install complete. Run 'vee start %s' to boot.\n", name)
+			return
+		}
+		fmt.Printf("VM %q is ready\n", name)
+		printTemplateHints(mgr, name)
+	}
+	phaseCh, errCh := mgr.WaitReadyWithPhases(ctx, name, timeout)
 
 	//nolint:gosec // os.Stdout.Fd() is a small OS file descriptor; no overflow.
 	if !term.IsTerminal(int(os.Stdout.Fd())) {
@@ -136,8 +150,7 @@ func runStartSpinner(cmd *cobra.Command, mgr *vm.Manager, name string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("VM %q is ready\n", name)
-		printTemplateHints(mgr, name)
+		ready()
 		return nil
 	}
 
@@ -182,8 +195,7 @@ func runStartSpinner(cmd *cobra.Command, mgr *vm.Manager, name string) error {
 	if final.err != nil {
 		return final.err
 	}
-	fmt.Printf("VM %q is ready\n", name)
-	printTemplateHints(mgr, name)
+	ready()
 	return nil
 }
 

@@ -673,7 +673,7 @@ func (q *BaseMachine) start(ctx context.Context, detach bool) (*StartResult, err
 		if q.qmpSocket != "" {
 			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
-				if controlReady(q.qmpSocket) {
+				if controlReady(q.qmpSocket) || !checkAlive(pid) {
 					break
 				}
 				time.Sleep(200 * time.Millisecond)

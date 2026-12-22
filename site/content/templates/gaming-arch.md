@@ -3,7 +3,7 @@ title: gaming-arch
 weight: 50
 ---
 
-Arch Linux + KDE Plasma (Wayland) + Steam gaming VM. Boots the Arch ISO, runs a full in-guest install to a new disk, and installs Sunshine for game streaming. Runs with virtio-gpu by default, or GPU passthrough when you pass a PCI address.
+Arch Linux + KDE Plasma (Wayland) + Steam gaming VM. Boots the Arch ISO, and runs a full in-guest install to a new disk. Passthrough VMs also get Sunshine for game streaming. Runs with virtio-gpu by default, or GPU passthrough when you pass a PCI address.
 
 ## Prerequisites
 
@@ -28,7 +28,7 @@ vee create arch-gaming --template gaming-arch \
 | CPUs | 8 |
 | Disk | 80G qcow2 |
 | Network | Bridge (br0) — or `--nic-mode user` |
-| Display | SPICE + virtio-gpu (passthrough swaps to the physical GPU) |
+| Display | Window with accelerated virtio-gpu (virgl); passthrough uses the physical GPU, plus SPICE |
 | Guest agent | Enabled |
 | UEFI | Yes |
 | User | `gamer` (password = username unless overridden) |
@@ -42,9 +42,6 @@ vee create arch-gaming --template gaming-arch \
 | `--gpu-mode` | `none`/`virtio` | `passthrough` to hand a physical GPU to the guest |
 | `--gpu-pci` | `""` | PCI address for passthrough (e.g. `08:00.0`) |
 | `--gpu-vendor` | `amd` | Guest GPU driver: `amd`, `nvidia`, or `virtio` |
-| `--gpu-gl-backend` | *(host default)* | Host OpenGL backend for `--gpu-mode=virtio`: `on`, `es`, or `core` |
-| `--gpu-venus` | `false` | Vulkan-over-virtio on the virtio-gpu-gl device (experimental) |
-| `--gpu-hostmem` | `8G` | Host memory window for Venus blob resources (requires `--gpu-venus`) |
 | `--pointer` | `mouse` | Guest pointing device for `--gpu-mode=virtio`: `mouse` (relative, for mouse-look in games — the gaming default) or `tablet` (absolute, the desktop default elsewhere) |
 | `--nic-mode` | `bridge` | `user` for NAT instead of a bridge |
 | `--headless` | `false` | No local display window |
@@ -52,42 +49,36 @@ vee create arch-gaming --template gaming-arch \
 
 ## GPU vendor
 
-`--gpu-vendor` selects the in-guest driver:
+`--gpu-vendor` selects the in-guest driver for a passthrough GPU:
 
-- `amd` (default) — `mesa` + `vulkan-radeon` (plus `vulkan-virtio` when not using passthrough)
+- `amd` (default) — `mesa` + `vulkan-radeon`
 - `nvidia` — `nvidia` + `nvidia-utils`, `nvidia-persistenced` enabled
-- `virtio` — AMD base stack for virtio-gpu
+
+Without passthrough the guest always gets `mesa` with `vulkan-virtio`.
 
 ## Virtio GPU acceleration
 
-Without passthrough, the guest renders through virtio-gpu against the host's
-GPU: QEMU opens a windowed display with a host GL context and virglrenderer
-forwards guest rendering onto it. On Linux this is `virtio-vga-gl` with
-`-display gtk,gl=on`; the host windowing system (Wayland or X11) makes no
-difference.
+Without passthrough, QEMU opens a window for the VM and virglrenderer runs the
+guest's OpenGL on the host's GPU.
 
-`--gpu-gl-backend` overrides the host GL backend — `on` for the Linux EGL
-stack, `es` (ANGLE onto Metal, stable) or `core` (native, unstable) on macOS.
-Leave it unset to take the host default.
+virgl covers OpenGL only. Proton translates DirectX to Vulkan, so most Windows
+games also need `--gpu-venus`, which carries Vulkan to the host's GPU. Venus is
+experimental, and needs a Venus-capable QEMU and a host Vulkan driver. For
+demanding games, use passthrough. The
+[VM config reference]({{< relref "/advanced/vm-yaml" >}}) describes
+`--gpu-venus`, `--gpu-hostmem` and `--gpu-gl-backend`.
 
-`--gpu-venus` adds the Vulkan-over-virtio (Venus) path on top, so guest Vulkan
-reaches the host GPU instead of falling back to software. It is experimental:
-it needs a QEMU and virglrenderer built with Venus, a host Vulkan driver, and a
-guest carrying Mesa's `vulkan-virtio` ICD — which `gaming-arch` installs for
-non-passthrough VMs. Desktop Vulkan compositing is still unreliable; prefer
-plain virgl OpenGL for the desktop session. Venus works on Linux hosts only:
-vee rejects it on macOS, where the bundled virglrenderer cannot start its Venus
-renderer.
+`--headless` and `--spice-port` replace the window, and the VM then gets a plain
+2D adapter without acceleration.
 
-`--gpu-hostmem` sizes the host memory window Venus uses for blob resources, the
-shared buffers that carry Vulkan allocations between host and guest. It
-defaults to `8G`. Raise it for high render resolutions or heavy texture loads —
-it tracks the GPU working set, not guest RAM, so changing `--memory` does not
-change what this should be.
+{{< hint type=note >}}
+In vee 0.13.1 and earlier this template always set up SPICE, so the guest
+rendered in software. To fix such a VM, open `vee config <vm>`, clear
+**SPICE port**, save, and restart the VM.
+{{< /hint >}}
 
-All three apply only to `--gpu-mode=virtio` (and `--gpu-hostmem` only with
-`--gpu-venus`); combining them with `passthrough` or `none` is rejected rather
-than quietly ignored.
+On a Mac, follow [Gaming on macOS]({{< relref "/macos-gaming" >}}) instead. It
+uses an arm64 Fedora guest; this template is x86-64 only.
 
 ### Guest-side settings on virtio
 
@@ -136,6 +127,24 @@ applies on the next start.
 
 ## Streaming & tuning
 
-The guest installs Sunshine (HTTPS on port `47991`) for Moonlight streaming, plus gaming performance tuning: real-time priority / memlock limits, hugepages, a low-latency PipeWire quantum, SDDM autologin, and a serial console. A self-verifying `vee-check` health script is installed for [`vee check`]({{< relref "/commands/check" >}}).
+The guest gets gaming performance tuning: real-time priority / memlock limits, hugepages, a low-latency PipeWire quantum, SDDM autologin, and a serial console. A self-verifying `vee-check` health script is installed for [`vee check`]({{< relref "/commands/check" >}}).
 
-See [Gaming Setup]({{< relref "/gpu-passthrough/gaming-setup" >}}) for the full Sunshine + Moonlight walkthrough.
+### Sunshine
+
+With passthrough, the guest builds and starts Sunshine on its first boot, with
+its web UI at `https://<vm-ip>:47991`. See
+[Gaming Setup]({{< relref "/gpu-passthrough/gaming-setup" >}}) for the full
+Sunshine + Moonlight walkthrough.
+
+Without passthrough you play in the VM's window, so vee does not install
+Sunshine. To add it yourself, run this in the VM's desktop session:
+
+```sh
+yay -S sunshine
+systemctl --user enable --now sunshine
+```
+
+`yay` compiles Sunshine, which ran out of memory in a VM with 4 GB. Sunshine's
+own defaults apply: its web UI is at `https://localhost:47990` in the guest.
+Moonlight must be able to reach the VM, so use a bridge NIC. Streaming from a
+virtio-gpu guest is untested.

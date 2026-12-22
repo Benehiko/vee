@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -121,6 +122,85 @@ func TestGamingDisablesKwinUdmabufOnlyForVirtio(t *testing.T) {
 	})
 	if body := files[0].Content; strings.Contains(body, setting) {
 		t.Error("passthrough install disables kwin's udmabuf import; a real GPU handles it and the workaround costs upload bandwidth")
+	}
+}
+
+func TestGamingArchDisplay(t *testing.T) {
+	cfg := &vm.VMConfig{GPU: gamingGPUConfig(GamingOptions{})}
+	setGamingArchDisplay(cfg, false)
+	if cfg.SPICE != nil {
+		t.Error("virtio VM has SPICE, which replaces the accelerated window with a 2D adapter")
+	}
+	if len(cfg.Services) != 0 {
+		t.Errorf("virtio VM lists services it does not run: %+v", cfg.Services)
+	}
+
+	cfg = &vm.VMConfig{GPU: vm.GPUConfig{Mode: vm.GPUPassthrough}}
+	setGamingArchDisplay(cfg, true)
+	if cfg.SPICE == nil || len(cfg.ExtraDevices) == 0 || cfg.VGA != "none" {
+		t.Errorf("passthrough VM lost its SPICE display: %+v", cfg)
+	}
+	if len(cfg.Services) != 2 || cfg.Services[0].Protocol != vm.ServiceSPICE {
+		t.Errorf("passthrough services = %+v, want spice and sunshine", cfg.Services)
+	}
+}
+
+func TestGamingChecksMatchDisplay(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		files, _ := archGamingSetup("alano", "s3cr3t", nil, "vm", GamingOptions{Passthrough: passthrough})
+		for _, check := range []string{"vulkan-radv", "spice-vdagent-chardev"} {
+			if got := strings.Contains(files[0].Content, check); got != passthrough {
+				t.Errorf("passthrough=%v: install has the %s check = %v", passthrough, check, got)
+			}
+		}
+	}
+}
+
+func TestGamingFirstBoot(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		files, _ := archGamingSetup("alano", "s3cr3t", nil, "vm", GamingOptions{Passthrough: passthrough})
+		install := files[0].Content
+		_, rest, _ := strings.Cut(install, "<<'FBEOF'\n")
+		firstBoot, _, ok := strings.Cut(rest, "\nFBEOF\n")
+		if !ok {
+			t.Fatal("no first-boot script")
+		}
+		if strings.Contains(firstBoot, "/mnt") {
+			t.Errorf("passthrough=%v: first boot writes to /mnt, which exists only during the install", passthrough)
+		}
+		if got := strings.Contains(install, "sunshine"); got != passthrough {
+			t.Errorf("passthrough=%v: install mentions sunshine = %v", passthrough, got)
+		}
+		bash, err := exec.LookPath("bash")
+		if err != nil {
+			continue
+		}
+		for name, script := range map[string]string{"install": install, "first boot": firstBoot} {
+			cmd := exec.CommandContext(t.Context(), bash, "-n") //nolint:gosec // G204: checks the syntax of a generated script.
+			cmd.Stdin = strings.NewReader(script)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("passthrough=%v: %s script has a syntax error: %v\n%s", passthrough, name, err, out)
+			}
+		}
+	}
+}
+
+func TestGamingNvidiaDriverOnlyForPassthrough(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		files, _ := archGamingSetup("alano", "s3cr3t", nil, "vm", GamingOptions{
+			GPUVendor:   GPUVendorNvidia,
+			Passthrough: passthrough,
+		})
+		body := files[0].Content
+		if got := strings.Contains(body, "nvidia-utils"); got != passthrough {
+			t.Errorf("passthrough=%v: install has the NVIDIA driver = %v", passthrough, got)
+		}
+		if got := strings.Contains(body, "nvidia-persistenced"); got != passthrough {
+			t.Errorf("passthrough=%v: install enables nvidia-persistenced = %v", passthrough, got)
+		}
+		if got := strings.Contains(body, "vulkan-virtio"); got == passthrough {
+			t.Errorf("passthrough=%v: install has vulkan-virtio = %v", passthrough, got)
+		}
 	}
 }
 

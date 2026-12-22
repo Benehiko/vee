@@ -17,7 +17,7 @@ and `--backend vz` switches the machine that boots it.
 ## Why choose vz over QEMU for a Linux guest
 
 - **A working host↔guest vsock device.** This is the headline reason. The
-  bundled macOS QEMU is a plain-HVF build with no vsock device, and QEMU's
+  bundled macOS QEMU has no vsock device, and QEMU's
   vsock is vhost-only — a Linux/KVM feature — so a QEMU Linux guest on a macOS
   host can never have one. Virtualization.framework provides
   `VZVirtioSocketDevice` natively: create the VM with `vsock: true` and the
