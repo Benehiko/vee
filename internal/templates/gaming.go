@@ -164,20 +164,7 @@ func NewGamingArchConfig(ctx context.Context, p provider.Provider, name string, 
 		CreatedAt:  time.Now(),
 	}
 
-	// SPICE is always the display path for gaming-arch — either directly for
-	// virtio GPU, or as the KasmVNC capture surface for passthrough GPU.
-	cfg.SPICE = &vm.SPICEConfig{Port: 0, DisableTicketing: true}
-	cfg.Services = []vm.ServiceEntry{
-		{Name: "spice", Port: 0, Protocol: vm.ServiceSPICE},        // port filled by manager
-		{Name: "sunshine", Port: 47991, Protocol: vm.ServiceHTTPS}, // web UI = streaming port + 1
-	}
-
-	if opts.Passthrough {
-		// Add a secondary virtio-gpu alongside the VFIO GPU for SPICE display.
-		// KasmVNC service is not installed in-guest yet — see kasmvncSetup below.
-		cfg.VGA = "none"
-		cfg.ExtraDevices = []string{"virtio-gpu-pci,edid=on,xres=1920,yres=1080"}
-	}
+	setGamingArchDisplay(cfg, opts.Passthrough)
 
 	if opts.VirtiofsMountDir != "" {
 		cfg.VirtiofsMounts = []vm.VirtiofsMount{
@@ -186,6 +173,23 @@ func NewGamingArchConfig(ctx context.Context, p provider.Provider, name string, 
 	}
 
 	return cfg, nil
+}
+
+func setGamingArchDisplay(cfg *vm.VMConfig, passthrough bool) {
+	cfg.Services = []vm.ServiceEntry{
+		{Name: "sunshine", Port: 47991, Protocol: vm.ServiceHTTPS}, // web UI = streaming port + 1
+	}
+	if !passthrough {
+		return
+	}
+	// Add a secondary virtio-gpu alongside the VFIO GPU for SPICE display.
+	// KasmVNC service is not installed in-guest yet — see kasmvncSetup below.
+	cfg.VGA = "none"
+	cfg.ExtraDevices = []string{"virtio-gpu-pci,edid=on,xres=1920,yres=1080"}
+	cfg.SPICE = &vm.SPICEConfig{Port: 0, DisableTicketing: true}
+	cfg.Services = append([]vm.ServiceEntry{
+		{Name: "spice", Port: 0, Protocol: vm.ServiceSPICE}, // port filled by manager
+	}, cfg.Services...)
 }
 
 // NewGamingBazziteConfig builds a VMConfig for a Bazzite gaming VM.
@@ -286,6 +290,32 @@ func NewGamingBazziteConfig(ctx context.Context, p provider.Provider, name strin
 	return cfg, nil
 }
 
+const gamingVFIOChecks = `# Vulkan: verify radv can enumerate the amdgpu device.
+# Arch Mesa 26 ships with -D amdgpu-virtio=true which breaks Vulkan on VFIO
+# passthrough GPUs — radv routes init through vdrm_device_connect which fails
+# on non-virtio fds. The fix is to rebuild mesa with -D amdgpu-virtio=false.
+# Run as the user so DISPLAY/Wayland env isn't needed — we just check enumeration.
+vulkan_out=$(vulkaninfo --summary 2>&1 || true)
+if echo "$vulkan_out" | grep -q "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"; then
+  gpu_name=$(echo "$vulkan_out" | grep "deviceName" | head -1 | awk -F'= ' '{print $2}' | xargs)
+  checks+=("{\"name\":\"vulkan-radv\",\"ok\":true,\"detail\":\"$gpu_name\"}")
+elif echo "$vulkan_out" | grep -q "vdrm_device_connect failed"; then
+  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"amdgpu-virtio Mesa bug — rebuild mesa with -D amdgpu-virtio=false (see docs/gpu-passthrough-gaming.md)\"}")
+else
+  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"no discrete GPU in Vulkan enumeration\"}")
+fi
+
+# SPICE vdagent: the virtio-serial port must be present as a chardev.
+# The kernel exposes it as /dev/virtio-ports/com.redhat.spice.0 (symlink to
+# the vportNpM device). Its presence proves QEMU wired up the SPICE vdagent
+# chardev and the guest kernel loaded the virtio-serial driver.
+if [[ -e /dev/virtio-ports/com.redhat.spice.0 ]]; then
+  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":true,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 present\"}")
+else
+  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":false,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 missing\"}")
+fi
+`
+
 // archGamingSetup returns cloud-init write_files and runcmd for Arch gaming VMs.
 //
 // The live Arch ISO has only a 256M tmpfs root — package installation must
@@ -294,10 +324,11 @@ func NewGamingBazziteConfig(ctx context.Context, p provider.Provider, name strin
 // so vee can eject the ISO and boot from the installed disk.
 func archGamingSetup(user, password string, sshKeys []string, hostname string, opts GamingOptions) ([]vm.CloudInitWriteFile, []string) {
 	gpuPkgs := "mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon vulkan-icd-loader lib32-vulkan-icd-loader vulkan-tools"
-	if !opts.Passthrough {
+	nvidia := opts.Passthrough && opts.GPUVendor == GPUVendorNvidia
+	switch {
+	case !opts.Passthrough:
 		gpuPkgs += " vulkan-virtio lib32-vulkan-mesa-layers"
-	}
-	if opts.GPUVendor == GPUVendorNvidia {
+	case nvidia:
 		gpuPkgs = "nvidia nvidia-utils lib32-nvidia-utils vulkan-icd-loader lib32-vulkan-icd-loader vulkan-tools"
 	}
 
@@ -358,8 +389,13 @@ UEOF`
 	}
 
 	nvidiaSetup := ""
-	if opts.GPUVendor == GPUVendorNvidia {
+	if nvidia {
 		nvidiaSetup = `arch-chroot /mnt systemctl enable nvidia-persistenced`
+	}
+
+	vfioChecks := ""
+	if opts.Passthrough {
+		vfioChecks = gamingVFIOChecks
 	}
 
 	installScript := fmt.Sprintf(`#!/bin/bash
@@ -931,31 +967,7 @@ else
   checks+=("{\"name\":\"gpu-dri-nodes\",\"ok\":false,\"detail\":\"/dev/dri missing or empty\"}")
 fi
 
-# Vulkan: verify radv can enumerate the amdgpu device.
-# Arch Mesa 26 ships with -D amdgpu-virtio=true which breaks Vulkan on VFIO
-# passthrough GPUs — radv routes init through vdrm_device_connect which fails
-# on non-virtio fds. The fix is to rebuild mesa with -D amdgpu-virtio=false.
-# Run as the user so DISPLAY/Wayland env isn't needed — we just check enumeration.
-vulkan_out=$(vulkaninfo --summary 2>&1 || true)
-if echo "$vulkan_out" | grep -q "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"; then
-  gpu_name=$(echo "$vulkan_out" | grep "deviceName" | head -1 | awk -F'= ' '{print $2}' | xargs)
-  checks+=("{\"name\":\"vulkan-radv\",\"ok\":true,\"detail\":\"$gpu_name\"}")
-elif echo "$vulkan_out" | grep -q "vdrm_device_connect failed"; then
-  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"amdgpu-virtio Mesa bug — rebuild mesa with -D amdgpu-virtio=false (see docs/gpu-passthrough-gaming.md)\"}")
-else
-  checks+=("{\"name\":\"vulkan-radv\",\"ok\":false,\"detail\":\"no discrete GPU in Vulkan enumeration\"}")
-fi
-
-# SPICE vdagent: the virtio-serial port must be present as a chardev.
-# The kernel exposes it as /dev/virtio-ports/com.redhat.spice.0 (symlink to
-# the vportNpM device). Its presence proves QEMU wired up the SPICE vdagent
-# chardev and the guest kernel loaded the virtio-serial driver.
-if [[ -e /dev/virtio-ports/com.redhat.spice.0 ]]; then
-  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":true,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 present\"}")
-else
-  checks+=("{\"name\":\"spice-vdagent-chardev\",\"ok\":false,\"detail\":\"/dev/virtio-ports/com.redhat.spice.0 missing\"}")
-fi
-
+%s
 # Config files
 file_check sddm-autologin /etc/sddm.conf.d/autologin.conf
 
@@ -993,7 +1005,7 @@ sha256sum /mnt/usr/local/bin/vee-check | awk '{print $1}' > /mnt/etc/vee-check.s
 echo "==> vee-install: stage=cleanup"
 umount -R /mnt
 echo "==> vee-install: stage=done"
-poweroff`, user, password, gpuPkgs, hostname, hostname, strings.Join(sshKeys, "\n"), hideVirtioRender, kasmvncService, nvidiaSetup, kasmvncSetup)
+poweroff`, user, password, gpuPkgs, hostname, hostname, strings.Join(sshKeys, "\n"), hideVirtioRender, kasmvncService, nvidiaSetup, kasmvncSetup, vfioChecks)
 
 	writeFiles := []vm.CloudInitWriteFile{
 		{

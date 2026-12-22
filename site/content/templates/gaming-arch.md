@@ -28,7 +28,7 @@ vee create arch-gaming --template gaming-arch \
 | CPUs | 8 |
 | Disk | 80G qcow2 |
 | Network | Bridge (br0) — or `--nic-mode user` |
-| Display | SPICE + 2D virtio-gpu (passthrough swaps to the physical GPU) |
+| Display | Window with accelerated virtio-gpu (virgl); passthrough uses the physical GPU, plus SPICE |
 | Guest agent | Enabled |
 | UEFI | Yes |
 | User | `gamer` (password = username unless overridden) |
@@ -49,24 +49,33 @@ vee create arch-gaming --template gaming-arch \
 
 ## GPU vendor
 
-`--gpu-vendor` selects the in-guest driver:
+`--gpu-vendor` selects the in-guest driver for a passthrough GPU:
 
-- `amd` (default) — `mesa` + `vulkan-radeon` (plus `vulkan-virtio` when not using passthrough)
+- `amd` (default) — `mesa` + `vulkan-radeon`
 - `nvidia` — `nvidia` + `nvidia-utils`, `nvidia-persistenced` enabled
-- `virtio` — AMD base stack for virtio-gpu
+
+Without passthrough the guest always gets `mesa` with `vulkan-virtio`.
 
 ## Virtio GPU acceleration
 
-The template sets up a SPICE display. A SPICE VM gets a plain 2D virtio-gpu
-adapter, so without passthrough the guest renders in software. For the same
-reason `vee create` refuses `--gpu-gl-backend`, `--gpu-venus` and
-`--gpu-hostmem` with this template.
+Without passthrough, QEMU opens a window for the VM and virglrenderer runs the
+guest's OpenGL on the host's GPU.
 
-To render on the host's GPU, open `vee config <vm>` once the VM is installed,
-clear **SPICE port**, save, and restart the VM. QEMU then opens a window, and
-virglrenderer runs the guest's OpenGL on the host. `vee config <vm> --gpu-venus`
-adds Vulkan (Venus) from the next start. Venus is experimental and needs a
-Venus-capable QEMU and a host Vulkan driver.
+virgl covers OpenGL only. Proton translates DirectX to Vulkan, so most Windows
+games also need `--gpu-venus`, which carries Vulkan to the host's GPU. Venus is
+experimental, and needs a Venus-capable QEMU and a host Vulkan driver. For
+demanding games, use passthrough. The
+[VM config reference]({{< relref "/advanced/vm-yaml" >}}) describes
+`--gpu-venus`, `--gpu-hostmem` and `--gpu-gl-backend`.
+
+`--headless` and `--spice-port` replace the window, and the VM then gets a plain
+2D adapter without acceleration.
+
+{{< hint type=note >}}
+In vee 0.13.1 and earlier this template always set up SPICE, so the guest
+rendered in software. To fix such a VM, open `vee config <vm>`, clear
+**SPICE port**, save, and restart the VM.
+{{< /hint >}}
 
 On a Mac, follow [Gaming on macOS]({{< relref "/macos-gaming" >}}) instead. It
 uses an arm64 Fedora guest; this template is x86-64 only.
