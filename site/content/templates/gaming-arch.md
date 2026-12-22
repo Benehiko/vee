@@ -28,7 +28,7 @@ vee create arch-gaming --template gaming-arch \
 | CPUs | 8 |
 | Disk | 80G qcow2 |
 | Network | Bridge (br0) — or `--nic-mode user` |
-| Display | SPICE + virtio-gpu (passthrough swaps to the physical GPU) |
+| Display | SPICE + 2D virtio-gpu (passthrough swaps to the physical GPU) |
 | Guest agent | Enabled |
 | UEFI | Yes |
 | User | `gamer` (password = username unless overridden) |
@@ -42,9 +42,6 @@ vee create arch-gaming --template gaming-arch \
 | `--gpu-mode` | `none`/`virtio` | `passthrough` to hand a physical GPU to the guest |
 | `--gpu-pci` | `""` | PCI address for passthrough (e.g. `08:00.0`) |
 | `--gpu-vendor` | `amd` | Guest GPU driver: `amd`, `nvidia`, or `virtio` |
-| `--gpu-gl-backend` | *(host default)* | Host OpenGL backend for `--gpu-mode=virtio`: `on`, `es`, or `core` |
-| `--gpu-venus` | `false` | Vulkan-over-virtio on the virtio-gpu-gl device (experimental) |
-| `--gpu-hostmem` | `8G` | Host memory window for Venus blob resources (requires `--gpu-venus`) |
 | `--pointer` | `mouse` | Guest pointing device for `--gpu-mode=virtio`: `mouse` (relative, for mouse-look in games — the gaming default) or `tablet` (absolute, the desktop default elsewhere) |
 | `--nic-mode` | `bridge` | `user` for NAT instead of a bridge |
 | `--headless` | `false` | No local display window |
@@ -60,34 +57,19 @@ vee create arch-gaming --template gaming-arch \
 
 ## Virtio GPU acceleration
 
-Without passthrough, the guest renders through virtio-gpu against the host's
-GPU: QEMU opens a windowed display with a host GL context and virglrenderer
-forwards guest rendering onto it. On Linux this is `virtio-vga-gl` with
-`-display gtk,gl=on`; the host windowing system (Wayland or X11) makes no
-difference.
+The template sets up a SPICE display. A SPICE VM gets a plain 2D virtio-gpu
+adapter, so without passthrough the guest renders in software. For the same
+reason `vee create` refuses `--gpu-gl-backend`, `--gpu-venus` and
+`--gpu-hostmem` with this template.
 
-`--gpu-gl-backend` overrides the host GL backend — `on` for the Linux EGL
-stack, `es` (ANGLE onto Metal, stable) or `core` (native, unstable) on macOS.
-Leave it unset to take the host default.
+To render on the host's GPU, open `vee config <vm>` once the VM is installed,
+clear **SPICE port**, save, and restart the VM. QEMU then opens a window, and
+virglrenderer runs the guest's OpenGL on the host. `vee config <vm> --gpu-venus`
+adds Vulkan (Venus) from the next start. Venus is experimental and needs a
+Venus-capable QEMU and a host Vulkan driver.
 
-`--gpu-venus` adds the Vulkan-over-virtio (Venus) path on top, so guest Vulkan
-reaches the host GPU instead of falling back to software. It is experimental:
-it needs a QEMU and virglrenderer built with Venus, a host Vulkan driver, and a
-guest carrying Mesa's `vulkan-virtio` ICD — which `gaming-arch` installs for
-non-passthrough VMs. Desktop Vulkan compositing is still unreliable; prefer
-plain virgl OpenGL for the desktop session. Venus works on Linux hosts only:
-vee rejects it on macOS, where the bundled virglrenderer cannot start its Venus
-renderer.
-
-`--gpu-hostmem` sizes the host memory window Venus uses for blob resources, the
-shared buffers that carry Vulkan allocations between host and guest. It
-defaults to `8G`. Raise it for high render resolutions or heavy texture loads —
-it tracks the GPU working set, not guest RAM, so changing `--memory` does not
-change what this should be.
-
-All three apply only to `--gpu-mode=virtio` (and `--gpu-hostmem` only with
-`--gpu-venus`); combining them with `passthrough` or `none` is rejected rather
-than quietly ignored.
+On a Mac, follow [Gaming on macOS]({{< relref "/macos-gaming" >}}) instead. It
+uses an arm64 Fedora guest; this template is x86-64 only.
 
 ### Guest-side settings on virtio
 
