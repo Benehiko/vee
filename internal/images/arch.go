@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/codingsince1985/checksum"
 	"go.uber.org/zap"
@@ -17,33 +19,67 @@ import (
 )
 
 const (
-	ArchDownloadURL         = "https://geo.mirror.pkgbuild.com/iso/%s/archlinux-%s-x86_64.iso"
-	ArchDownloadChecksumURL = "https://geo.mirror.pkgbuild.com/iso/%s/sha256sums.txt"
+	archMirrorURL = "https://geo.mirror.pkgbuild.com/iso"
+
+	ArchLatest ArchVersion = "latest"
 )
 
-// ArchVersion is a monthly release string like "2026.07.01".
+// ArchVersion is a monthly release string like "2026.07.01", or ArchLatest.
 type ArchVersion string
 
-// KnownArchVersions lists supported release strings, newest first.
-// Arch is rolling and the mirror only keeps the last few monthly snapshots, so
-// this list is refreshed periodically; requesting a GC'd snapshot fails cleanly
-// with "checksum not found". "vee pull arch latest" resolves to the first entry.
-var KnownArchVersions = []ArchVersion{
-	"2026.07.01",
-	"2026.06.01",
-	"2026.05.01",
-}
+var KnownArchVersions = []ArchVersion{ArchLatest}
+
+var archISOName = regexp.MustCompile(`^archlinux-(\d{4}\.\d{2}\.\d{2})-x86_64\.iso$`)
 
 type ArchImage struct {
 	*BaseImage
 	version ArchVersion
+	mirror  string
 }
 
 func NewArchImage(p provider.Provider, version ArchVersion) *ArchImage {
 	return &ArchImage{
 		BaseImage: NewBaseImage(p),
 		version:   version,
+		mirror:    archMirrorURL,
 	}
+}
+
+func (a *ArchImage) resolve(ctx context.Context) (string, error) {
+	url := a.mirror + "/" + string(a.version) + "/sha256sums.txt"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := utils.DirectHTTPClientWithTimeout(30 * time.Second).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("arch release %s is not on the mirror, which keeps only the last few months; use %q", a.version, ArchLatest)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+	}
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+
+	for line := range strings.SplitSeq(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		m := archISOName.FindStringSubmatch(fields[1])
+		if m == nil || (a.version != ArchLatest && string(a.version) != m[1]) {
+			continue
+		}
+		a.version = ArchVersion(m[1])
+		return fields[0], nil
+	}
+	return "", fmt.Errorf("checksum not found for %s in %s", a.Name(), url)
 }
 
 func (a *ArchImage) Distro() string  { return "arch" }
@@ -66,41 +102,11 @@ func (a *ArchImage) checksum() (string, error) {
 }
 
 func (a *ArchImage) Download(ctx context.Context) error {
+	targetChecksum, err := a.resolve(ctx)
+	if err != nil {
+		return err
+	}
 	a.provider.Logger().Info("downloading", zap.String("file", a.Name()))
-
-	checksumURL := fmt.Sprintf(ArchDownloadChecksumURL, a.version)
-
-	httpClient := utils.DirectHTTPClient()
-	req, err := http.NewRequestWithContext(ctx, "GET", checksumURL, nil)
-	if err != nil {
-		return err
-	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-
-	var targetChecksum string
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if strings.Contains(line, a.Name()) {
-			parts := strings.Fields(line)
-			if len(parts) >= 1 {
-				targetChecksum = parts[0]
-			}
-			break
-		}
-	}
-
-	if targetChecksum == "" {
-		return fmt.Errorf("checksum not found for %s", a.Name())
-	}
 
 	if _, err := os.Stat(a.AbsolutePath()); err == nil {
 		sha256, err := a.checksum()
@@ -122,16 +128,20 @@ func (a *ArchImage) Download(ctx context.Context) error {
 		}
 	}
 
-	req, err = http.NewRequestWithContext(ctx, "GET", fmt.Sprintf(ArchDownloadURL, a.version, a.version), nil)
+	url := a.mirror + "/" + string(a.version) + "/" + a.Name()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 
-	resp, err = httpClient.Do(req)
+	resp, err := utils.DirectHTTPClient().Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+	}
 
 	if err := os.MkdirAll(a.basePath, 0o750); err != nil {
 		return err

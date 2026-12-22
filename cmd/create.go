@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -816,8 +817,8 @@ func init() {
 	_ = createCmd.RegisterFlagCompletionFunc("distro-version", func(c *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 		distro, _ := c.Flags().GetString("distro")
 		versions := images.DistroVersions(distro)
-		if len(versions) == 0 {
-			return []string{"latest"}, cobra.ShellCompDirectiveNoFileComp
+		if slices.Contains(versions, "latest") {
+			return versions, cobra.ShellCompDirectiveNoFileComp
 		}
 		return append([]string{"latest"}, versions...), cobra.ShellCompDirectiveNoFileComp
 	})
