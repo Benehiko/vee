@@ -17,7 +17,7 @@ Run it with run_program, program "vee", args as a list, never through run_shell.
 - runs without asking (reads only): list, status, ip, ports, logs, wait, screenshot, check, network, view, tunnel, version, ssh with a -- command, cp from a guest to the host, qmp query-*, autostart <vm> with no on/off, helios status/verify, debug trace/report/crashes, gpu list/status, mirror status, and any --help.
 - asks the user each time (writes or deletes): create, delete, stop, cp into a guest, config with flags, any other qmp command, pull, and every other subcommand. Do not retry or work around a refusal.
 - refused: plain vee, dashboard, monitor, mcp, create without --template, ssh without -- <command>, config without flags. These wait for a person at a terminal.
-- refused: start. alki stops every process a command leaves running, so a VM started through run_program dies the moment vee start returns. Ask the user to run vee start <vm> in their terminal, then use vee wait.
+- start <vm>, with the VM's name and no flags, asks too. The VM keeps running after alki exits; stop it with vee stop <vm>.
 VM configs live in ~/.vee/vee.db, not in files. `vee config <vm> --export` prints the whole config as YAML and runs without asking; to change a field no vee config option covers, write the edited YAML to a file and run `vee config <vm> --import <file>`, which asks first and applies on the next start. ~/.vee/vms/<vm>/ holds the VM's logs (qemu.log, serial.log), readable with read_file.
 `vee <cmd> --help` is accurate when a flag is in doubt.
 

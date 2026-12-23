@@ -33,7 +33,7 @@ local read_subs = {
 }
 
 local interactive = {
-  start = "alki stops every process a command leaves running, so a VM started here dies when vee start returns; ask the user to run vee start <vm> in their terminal",
+  start = "use vee start <vm> with the VM's name and no flags",
   dashboard = "vee dashboard is an interactive TUI; ask the user to run it",
   monitor = "vee monitor is an interactive console; use vee logs or vee status",
   mcp = "vee mcp is a long-running MCP server, not a one-shot command",
@@ -151,6 +151,19 @@ vee.programs = {
     env = { "DOCKER_HOST" },
     timeout = "4h",
     idle = "30m",
+    shapes = {
+      {
+        "start",
+        args = { "[%w][%w_.%-]*" },
+        detach = "persist",
+        timeout = "20m",
+        ask = {
+          summary = "starts a VM and leaves it running after alki exits",
+          effect = "the VM keeps running until vee stop or /scripts stop",
+          writes = { "~/.vee" },
+        },
+      },
+    },
     allow = function(args)
       local sub, i = subcommand(args)
       if sub == nil then
