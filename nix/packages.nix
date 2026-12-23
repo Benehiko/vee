@@ -7,5 +7,6 @@ let
 in
 {
   inherit angle libepoxy;
+  moltenvk = pkgs.callPackage ./moltenvk.nix { };
   virglrenderer = pkgs.callPackage ./virglrenderer.nix { inherit angle-source libepoxy; };
 }
