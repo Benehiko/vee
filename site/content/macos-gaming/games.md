@@ -11,7 +11,7 @@ same VM runs older DirectX games too.
 |------|---------|------------|-------|
 | [Star Wars: The Force Unleashed 2](#star-wars-the-force-unleashed-2) | 9 | 30, the game's own cap | Playable on stock Proton |
 | [Elden Ring](#elden-ring) | 12 | 34 to 43 | Playable with vee's Mesa patch |
-| [Onimusha: Way of the Sword](#onimusha-way-of-the-sword) | 12 | 14 to 17 | Experimental; can hang the Mac's GPU |
+| [Onimusha: Way of the Sword](#onimusha-way-of-the-sword) | 12 | 26 to 32 | Playable with freezes; a save sometimes does not load |
 
 {{< hint type=important >}}
 The Force Unleashed 2 on stock Proton and Onimusha need vee 0.12.0 or later,
@@ -76,13 +76,18 @@ vee stop gamer && vee start gamer
 ```
 
 **vee 0.13.0** downloads `qemu-11.1.4-vee7`, which adds four MoltenVK patches
-for this game. In test builds with the same changes and extra diagnostics, the
-game loaded its save in two of three tries, averaged about 35 frames per
-second, and never hung the GPU. The third load did not finish. The released
-bundle has not run the game yet. Expect these problems to remain:
+for this game. With that bundle it averaged 26 to 32 frames per second in three
+recordings on an M4 Max, at 3024x1900 with low settings, and did not hang the GPU.
+Expect these problems to remain:
 
 - The game freezes while Metal compiles shaders, for up to 6 seconds at a time.
-  Areas you have already visited should run more smoothly.
+  Areas you have already visited should run more smoothly. The fix is in vee's
+  source and needs a newer QEMU bundle than vee7, which is not released yet.
+- Sometimes a save never finishes loading. If the loading screen is still there
+  after about five minutes, close the game and start it again.
+- The game heats a MacBook to 100 °C within minutes, and the frame rate drops when
+  macOS slows the Mac down. Raise the back of the Mac for airflow, and try the
+  game's own frame rate cap at 30.
 - Shadows and lights can flash, water can look black, and some scenery can be
   missing.
 
@@ -90,3 +95,5 @@ bundle has not run the game yet. Expect these problems to remain:
 explains the cause, and
 [Where a game's frame time goes](https://github.com/Benehiko/vee/blob/main/docs/venus-macos.md#where-a-games-frame-time-goes)
 covers what limits the frame rate.
+[Game frame rates and latency on Venus](https://github.com/Benehiko/vee/blob/main/docs/venus-game-measurements.md)
+has every recording.
