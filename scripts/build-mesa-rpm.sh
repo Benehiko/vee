@@ -1,10 +1,10 @@
 #!/bin/sh
 #
 # build-mesa-rpm.sh: rebuild Fedora 45's mesa 26.2.8 packages with vee's
-# Venus patches, for a vee gaming guest. One patch removes the ring-mutex
-# bottleneck that limits Direct3D 12 games on Venus; the other returns an
-# error for a pipeline the Mac cannot compile instead of killing the game.
-# docs/venus-macos.md explains them.
+# Venus patch, for a vee gaming guest. The patch removes the ring-mutex
+# bottleneck that limits Direct3D 12 games on Venus. Use the packages with
+# qemu-11.1.4-vee7 or later: on an older bundle, a pipeline the Mac cannot
+# compile kills the game. docs/venus-macos.md explains both.
 #
 # It builds in a container of Fedora 45 for the given architecture and
 # leaves the RPMs in ./mesa-rpms-<arch> (or the directory given second):
@@ -12,19 +12,20 @@
 #   sh scripts/build-mesa-rpm.sh aarch64     # the guest's native driver
 #   sh scripts/build-mesa-rpm.sh x86_64      # the driver inside FEX's RootFS
 #
-# It runs with podman (in the guest) or docker (on the Mac). An x86_64 build
-# on Apple Silicon runs under emulation and takes a long time.
+# It runs with the first of docker, nerdctl and podman that works; ENGINE=podman
+# picks one. An x86_64 build on Apple Silicon runs under emulation and takes a
+# long time.
 #
 # The spec is Fedora's, pinned to SPEC_COMMIT (the 26.2.8-1 release), plus
-# the scripts/patches/mesa-26.2.8-venus-*.patch files. The release becomes
-# 1.vee2, so the packages upgrade the stock 26.2.8-1 ones and vee's 1.vee1.
+# the patches listed in PATCHES. The release becomes 1.vee3, so the packages
+# upgrade the stock 26.2.8-1 ones and vee's 1.vee1 and 1.vee2.
 set -eu
 
 ARCH="${1:-aarch64}"
 OUT="${2:-$PWD/mesa-rpms-$ARCH}"
 SPEC_COMMIT=95e05bb8ea6c879b5cb8dccc3afe19c358ca018a
-VEE_RELEASE=1.vee2
-PATCHES="mesa-26.2.8-venus-batch-set-updates.patch mesa-26.2.8-venus-sync-pipeline-create.patch"
+VEE_RELEASE=1.vee3
+PATCHES="mesa-26.2.8-venus-batch-set-updates.patch"
 PATCHES_URL="${PATCHES_URL:-https://raw.githubusercontent.com/Benehiko/vee/main/scripts/patches}"
 # CPUS caps the container, so a build on the Mac leaves room for a running VM.
 CPUS="${CPUS:-4}"
@@ -35,10 +36,21 @@ case "$ARCH" in
   *) echo "usage: $0 aarch64|x86_64 [outdir]" >&2; exit 2 ;;
 esac
 
-if command -v podman >/dev/null; then ENGINE=podman; Z=",Z"
-elif command -v docker >/dev/null; then ENGINE=docker; Z=""
-else echo "install podman or docker first" >&2; exit 1
+if [ -z "${ENGINE:-}" ]; then
+  for e in docker nerdctl podman; do
+    if "$e" info >/dev/null 2>&1; then ENGINE="$e"; break; fi
+  done
 fi
+if [ -z "${ENGINE:-}" ]; then
+  echo "no working container engine: install or start docker, nerdctl or podman" >&2
+  exit 1
+fi
+
+Z=""
+case "$("$ENGINE" --version 2>/dev/null)" in
+  *podman*) Z=",Z" ;;
+  Docker*) "$ENGINE" info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q selinux && Z=",Z" ;;
+esac
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -51,7 +63,7 @@ for p in $PATCHES; do
 done
 
 # shellcheck disable=SC2086,SC2016 # MOUNTS is empty or pairs of words; the script runs in the container
-$ENGINE run --rm --platform "$PLATFORM" --cpus "$CPUS" -v "$OUT:/out$Z" $MOUNTS \
+$ENGINE run --rm --platform "$PLATFORM" --cpus "$CPUS" -v "$OUT:/out:rw$Z" $MOUNTS \
   -e SPEC_COMMIT="$SPEC_COMMIT" -e VEE_RELEASE="$VEE_RELEASE" -e PATCHES="$PATCHES" \
   -e PATCHES_URL="$PATCHES_URL" -e CPUS="$CPUS" \
   registry.fedoraproject.org/fedora:45 sh -euc '

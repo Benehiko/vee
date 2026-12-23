@@ -96,6 +96,7 @@ vee config mydesk --qemu-env-unset MVK_CONFIG_DEBUG
 | virglrenderer | `scripts/patches/virglrenderer-utm-resource-lookup-race.patch` | Reads a resource's table entry while still holding the resource lock. Without it, a ring thread can look up a resource while the context thread adds another and rehashes the table, and the context dies with `invalid res_id` or `failed to look up object`. Mesa's multi-ring Venus (24.2 and later) hits this often, because it creates and destroys a ring for each guest thread |
 | virglrenderer | `scripts/patches/virglrenderer-keep-failed-pipelines.patch` | Keeps the guest alive when MoltenVK fails to build a pipeline, for example one whose shader uses a 64-bit atomic add on a buffer. Mesa creates most pipelines without waiting for the answer, so it never learns of the failure and binds the pipeline anyway. Without the patch, that bind names an object the host never registered, and the guest loses its device (`vkCmdBindPipeline resulted in CS error` in `qemu.log`). With it, the host registers an empty pipeline, logs `vkCreateGraphicsPipelines failed` or `vkCreateComputePipelines failed` once for it, ignores binds of it, and drops the draws and dispatches that would use it until the command buffer binds a working pipeline. The game runs on with those draws missing |
 | virglrenderer | `scripts/patches/virglrenderer-qos-boost.patch` | Runs every thread of the render server and its context workers at user-interactive QoS, and spawns them as a UI application, as `taskpolicy -a` does. Under thermal pressure macOS moves lower-QoS threads to the efficiency cores and keeps them there; without the UI role the threads stay at priority 31. `VEE_QOS_BOOST=0` in QEMU's environment, which `vee config <vm> --qos-boost=false` sets, turns it off |
+| virglrenderer | `scripts/patches/virglrenderer-pipeline-threads.patch` | Builds the pipelines that a guest creates without waiting for the answer on up to four threads of their own, so the ring that carries the game's drawing does not stop for Metal's compiler. Drawing waits only when it binds a pipeline that is not ready, and `qemu.log` records each wait of 1 ms or more (`bind waited`). `VEE_PIPELINE_THREADS` in QEMU's environment sets the number of threads, at most 16; `0` turns the patch off. The `qemu-11.1.4-vee7` bundle does not have this patch |
 | MoltenVK | [utmapp/MoltenVK](https://github.com/utmapp/MoltenVK) | Imports sync-file semaphores, which Venus needs to expose `VK_KHR_swapchain`, and adds geometry shaders and transform feedback |
 | QEMU | 11.1.4 plus `scripts/patches/qemu-11.1.4-venus-blob-alignment.patch` | Maps Venus blobs whose offsets are not host-page aligned, and adds the HVF `ipa-granule` option |
 | QEMU | `scripts/patches/qemu-11.1.4-display-pacing.patch` | Polls for completed GL fences every 1 ms instead of 10 ms (macOS has no eventfd, so this poll is the only way a GL fence reaches the guest), and redraws the window at the screen's refresh rate |
@@ -193,9 +194,9 @@ runs QEMU without it.
 
 ## Guest Mesa with vee's Venus patches
 
-vee carries two patches for the guest's Mesa 26.2.8. The first removes a
-bottleneck; the second keeps a shader that the Mac cannot compile from
-killing the application.
+vee carries one patch for the guest's Mesa 26.2.8. It removes a bottleneck in
+descriptor set updates. Releases up to `1.vee2` had a second patch, which later
+ones leave out; see [Pipelines the Mac cannot build](#pipelines-the-mac-cannot-build).
 
 ### Descriptor set updates
 
@@ -242,18 +243,25 @@ vkr: vkCmdBindPipeline resulted in CS error
 vkr: ring_submit_cmd: vn_dispatch_command failed
 ```
 
-`mesa-26.2.8-venus-sync-pipeline-create.patch` makes both calls wait for
-the host's answer on every thread, as they already did on other threads.
-A pipeline the host cannot build now returns
-`VK_ERROR_INITIALIZATION_FAILED` with a null handle, and the application
-decides what to do without it. Such a thread now waits one round trip for
-each pipeline it creates. The host compiled each pipeline on the same
-thread before, so the host's work does not change.
+From `qemu-11.1.4-vee7` on, the host handles this.
+`virglrenderer-keep-failed-pipelines.patch` keeps an empty pipeline for the
+handle and drops the draws that use it.
+
+Mesa release `1.vee2` also carried `mesa-26.2.8-venus-sync-pipeline-create.patch`,
+which made both calls wait for the host on every thread. In Onimusha: Way of the
+Sword that held up one game thread for a median of 331 ms per pipeline once the
+save had loaded. Release `1.vee3` leaves the patch out, and the median is under
+1 ms. Use
+`1.vee3` only with `qemu-11.1.4-vee7` or later: on an older bundle, a pipeline
+the Mac cannot build ends the game.
+
+`virglrenderer-pipeline-threads.patch` needs `1.vee3` or stock Mesa in the guest.
+It takes only creates that do not wait, and `1.vee2` always waits.
 
 ### Building the packages
 
 `scripts/build-mesa-rpm.sh` rebuilds Fedora 45's `mesa` 26.2.8 packages
-with both patches, in a container, as release `1.vee2`. Build each
+with the patch, in a container, as release `1.vee3`. Build each
 architecture the guest needs: `x86_64` for the driver inside FEX's x86 root
 filesystem, which Proton games load, and `aarch64` for native programs and
 for games that use FEX's Vulkan thunk.
@@ -263,8 +271,9 @@ sh scripts/build-mesa-rpm.sh x86_64    # writes ./mesa-rpms-x86_64
 sh scripts/build-mesa-rpm.sh aarch64   # writes ./mesa-rpms-aarch64
 ```
 
-The script runs with podman or docker and caps the container at four CPUs
-(`CPUS=8` changes that). On a Mac, the x86_64 build runs under emulation
+The script runs with the first of docker, nerdctl and podman that works
+(`ENGINE=podman` picks one) and caps the container at four CPUs (`CPUS=8`
+changes that). On a Mac, the x86_64 build runs under emulation
 and takes much longer than the aarch64 one.
 
 FEX's root filesystem has no package database, so replace the x86_64
@@ -273,7 +282,7 @@ driver file there directly, and keep the original:
 ```sh
 R=~/.fex-emu/RootFS/Fedora_45
 mkdir -p /tmp/mesa-x86 && cd /tmp/mesa-x86
-rpm2cpio ~/mesa-rpms-x86_64/mesa-vulkan-drivers-26.2.8-1.vee2.fc45.x86_64.rpm | cpio -idm ./usr/lib64/libvulkan_virtio.so
+rpm2cpio ~/mesa-rpms-x86_64/mesa-vulkan-drivers-26.2.8-1.vee3.fc45.x86_64.rpm | cpio -idm ./usr/lib64/libvulkan_virtio.so
 chmod u+w "$R/usr/lib64"
 cp -p "$R/usr/lib64/libvulkan_virtio.so" "$R/usr/lib64/libvulkan_virtio.so.stock"
 install -m 0555 usr/lib64/libvulkan_virtio.so "$R/usr/lib64/libvulkan_virtio.so"
@@ -321,16 +330,37 @@ ntsync has not been tested again, so leave the module unloaded.
 (`indirect-count-before-render-pass`, `rebind-descriptor-sets`,
 `dispatch-indirect-barrier` and `dispatch-indirect-limit`), a test build with
 extra diagnostics averaged 35 frames per second over a 92-second walk through a
-cave, with the GPU about 62% busy. The released vee7 bundle has not run the game
-yet. Shader compiles still freeze it: in
-a 30-second trace the longest freeze lasted 6.3 seconds.
+cave, with the GPU about 62% busy. In that build a 30-second trace had a freeze
+of 6.3 seconds.
 
 - **Shader compiles.** Two ring threads spend about 90% of their time in
-  `vkCreateGraphicsPipelines`, waiting for Metal's compiler. Venus sends some
-  compiles down the ring that also carries the game's drawing, and those
-  freeze the picture. Metal compiles faster when more threads ask: 64 test
-  pipelines took 9.7 seconds from two threads and 2.7 seconds from eight.
+  `vkCreateGraphicsPipelines`, waiting for Metal's compiler. Venus also sends some
+  compiles down the ring that carries the game's drawing, and those freeze the
+  picture. Metal compiles faster when more threads ask: 64 test pipelines took
+  9.7 seconds from two threads and 2.7 seconds from eight.
   `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION` made no difference.
+
+  These recordings use FEX's Vulkan thunk, the aarch64 driver and the vee7
+  bundle. The last one replaces the bundle's render server with one that has
+  `virglrenderer-pipeline-threads.patch`:
+
+  | Guest Mesa | Pipeline threads | Longest freeze | Recorded |
+  |---|---|---|---|
+  | `1.vee2` | no | 6.1 s | 2 minutes |
+  | `1.vee3` | no | 1.4 s | 1 minute |
+  | `1.vee3` | yes | 0.35 s | 2 minutes |
+
+  The routes differed and Metal's cache was warmer in each later recording, so
+  part of the gain may come from the cache. In a one-minute sample of the second
+  setup, the drawing ring spent 36% of its time building pipelines. With the
+  threads, it spent 8.5% of a 30-second sample waiting for one. Standing still in
+  one spot, the game ran at 40.8 frames per second without the threads and 40.1
+  with them.
+
+  Freezes of up to 0.9 seconds remain. They come from single pipelines that the
+  game draws with 5 to 30 ms after it creates them.
+  [Game frame rates and latency on Venus](venus-game-measurements.md) has every
+  recording, with frame times and pipeline waits.
 - **Submission.** The ring thread that carries the game's drawing spends half
   its time inside `vkQueueSubmit2`, where MoltenVK encodes the Metal commands.
   Moving that work to another thread with

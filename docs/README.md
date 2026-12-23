@@ -17,6 +17,7 @@ single topics.
 - [gpu-passthrough-gaming.md](gpu-passthrough-gaming.md): stream a passthrough VM with Sunshine and Moonlight
 - [gpu-rebar.md](gpu-rebar.md): Resizable BAR for passthrough GPUs
 - [venus-macos.md](venus-macos.md): Vulkan in Linux guests on a Mac, through Venus and MoltenVK
+- [venus-game-measurements.md](venus-game-measurements.md): frame rates, frame times and pipeline waits of games on Venus
 - [gamepad.md](gamepad.md): use a game controller on the Mac in a Linux VM
 - [audio.md](audio.md): guest sound through the host
 - [debugging.md](debugging.md): find what limits a game's frame rate, and what a crash left behind
