@@ -31,8 +31,34 @@ ones, and nothing comes from pip. `nix flake update` moves the pins. Nix needs
 On a Mac both shells set `CC` and `CXX` to Apple's compiler, which Nix does not
 pin. Install it with `xcode-select --install`.
 
-`scripts/build-qemu-macos.sh` still installs its libraries with Homebrew, so the
-QEMU bundle is not pinned yet.
+## The macOS QEMU bundle from Nix
+
+On an Apple Silicon Mac, Nix can build the whole QEMU bundle from pinned sources,
+without Homebrew, pip or Xcode:
+
+```sh
+nix build .#bundle          # result/qemu-system-aarch64-darwin-arm64.tar.gz
+nix build .#bundle-sources  # the sources to publish next to it
+nix build .#virglrenderer   # one component: also angle, libepoxy, moltenvk, qemu
+```
+
+To run a VM on it, unpack the archive into a directory of its own:
+
+```sh
+mkdir -p ~/vee-nix-qemu
+tar xzf result/qemu-system-aarch64-darwin-arm64.tar.gz -C ~/vee-nix-qemu
+vee config mydesk --qemu-binary ~/vee-nix-qemu/bin/qemu-system-aarch64
+vee stop mydesk && vee start mydesk
+```
+
+The build fails if a file in the bundle still loads from the Nix store, if a
+library has no entry in `nix/licenses.nix`, or if QEMU lacks `usb-host` or
+`virtio-gpu-gl-pci`. After adding a library to QEMU, add its package name to that
+list.
+
+Released bundles still come from `scripts/build-qemu-macos.sh`, which installs
+its libraries with Homebrew. The Nix bundle leaves out three things that build
+has: disks over SSH, bzip2 in `.dmg` images, and SASL logins for VNC.
 
 ## Apple Silicon
 

@@ -95,6 +95,16 @@ stdenv.mkDerivation {
       --replace-fail "\''${GIT_EXECUTABLE} rev-parse --short HEAD" "\''${CMAKE_COMMAND} -E echo ${rev}"
   '';
 
+  passthru.bundled = {
+    inherit
+      cereal
+      spirv-cross
+      spirv-headers
+      spirv-tools
+      vulkan-headers
+      ;
+  };
+
   strictDeps = true;
 
   nativeBuildInputs = [
