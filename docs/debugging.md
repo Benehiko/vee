@@ -77,6 +77,31 @@ Limits:
 Recordings stay in `~/.vee/vms/<vm>/traces/` as JSON, with every frame time, so
 you can compare two settings later. `--json` prints the report for scripts.
 
+## A whole play session: `play-log`
+
+On an Apple Silicon Mac with [Nix](development.md#tools-from-nix), `play-log` starts
+a game through [Veneer](https://github.com/Benehiko/veneer) and records the Mac and
+the VM until the game exits:
+
+```sh
+nix build .#play-log
+./result/bin/play-log mydesk steam:2638890 Onimusha
+```
+
+The arguments are the VM, the game's Veneer id, and the start of its process name.
+The command returns at once and records in the background to
+`~/.vee/vms/<vm>/play/<time>/`:
+
+| File | Contents |
+|------|----------|
+| `summary.txt` | Averages and peaks, and one line of frame times, temperatures, clocks and power per 30 seconds. Written about a minute after the game exits |
+| `mac.jsonl` | The Mac every 2 seconds, from `macmon`: temperatures, CPU and GPU load and clocks, fans, power, memory |
+| `vm.csv` | The VM every 2 seconds: CPU, memory, swap, and the game's memory |
+| `frames.jsonl` | The `vee debug trace` report of each 30 seconds |
+
+It needs no root. The Mac's figures cover every program on it, so close builds and
+other heavy work first.
+
 ## Crashes: `vee debug crashes`
 
 The report has one section for each place a crash leaves evidence:

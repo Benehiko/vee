@@ -8,5 +8,6 @@ in
 {
   inherit angle libepoxy;
   moltenvk = pkgs.callPackage ./moltenvk.nix { };
+  play-log = pkgs.callPackage ./play-log.nix { };
   virglrenderer = pkgs.callPackage ./virglrenderer.nix { inherit angle-source libepoxy; };
 }
