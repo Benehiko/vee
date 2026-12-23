@@ -1,15 +1,17 @@
 # Game frame rates and latency on Venus
 
 Frame rates, frame times and pipeline waits of two Windows games in a Linux guest
-on a Mac, recorded on 22 December 2026. They show what
-`virglrenderer-pipeline-threads.patch` and guest Mesa release `1.vee3` change.
-[Vulkan (Venus) on macOS](venus-macos.md) explains both.
+on a Mac, recorded on 22 and 23 December 2026. Runs 1 to 8 show what
+`virglrenderer-pipeline-threads.patch` and guest Mesa release `1.vee3` change;
+[Vulkan (Venus) on macOS](venus-macos.md) explains both. The
+[session of 23 December](#a-session-with-temperatures-and-power) adds
+temperatures, clock speeds and power.
 
 ## Setup
 
 | | |
 |---|---|
-| Host | Apple M4 Max, on AC power, no thermal warning from macOS |
+| Host | Apple M4 Max, 128 GB, on AC power; no temperatures recorded for runs 1 to 8 |
 | Bundle | `qemu-11.1.4-vee7`; the runs with pipeline threads replace its render server with a test build |
 | Guest | Fedora 45 aarch64, Linux 7.3.8, 8 CPUs, 32 GB |
 | Translation | FEX 2612 with its Vulkan thunk, `veneer-proton`, Direct3D 12 |
@@ -96,8 +98,54 @@ With the pipeline threads on, the render server logs every wait of 1 ms or more 
 The longest waits are single pipelines that the game draws with 5 to 30 ms after it
 creates them. More threads cannot shorten those.
 
+## A session with temperatures and power
+
+Onimusha on 23 December, recorded with [`play-log`](debugging.md#a-whole-play-session-play-log).
+The setup differs from the runs above: 2560x1440, image quality 0.5, standard to
+high settings, and a renderer and MoltenVK built with Nix, with 4 pipeline
+threads. The Mac started at 37 °C (CPU) and 46 °C (GPU), on battery, and was plugged
+into a 65 W charger during the session.
+
+Each row is 30 seconds. GPU capacity is the share of what the GPU can do at its
+highest clock. The first row is the start of the game and its menus.
+
+| Time | fps | Median ms | Longest ms | GPU capacity | CPU / GPU °C | Performance cores | GPU clock | Whole Mac |
+|---|---|---|---|---|---|---|---|---|
+| 10:36:31 | 49.1 | 16.7 | 878 | 31% | 64 / 64 | 4.1 GHz | 0.66 GHz | 41 W |
+| 10:37:03 | 32.5 | 28.5 | 617 | 87% | 92 / 86 | 4.1 GHz | 1.49 GHz | 76 W |
+| 10:37:36 | 28.4 | 33.3 | 259 | 91% | 100 / 97 | 3.2 GHz | 1.56 GHz | 77 W |
+| 10:38:08 | 38.1 | 25.5 | 138 | 91% | 99 / 97 | 3.6 GHz | 1.52 GHz | 75 W |
+| 10:38:40 | 32.6 | 30.1 | 458 | 91% | 95 / 92 | 3.6 GHz | 1.51 GHz | 71 W |
+| 10:39:12 | 26.6 | 36.9 | 392 | 87% | 84 / 83 | 2.6 GHz | 1.43 GHz | 55 W |
+| 10:39:44 | 22.5 | 42.2 | 400 | 79% | 76 / 75 | 2.1 GHz | 1.32 GHz | 44 W |
+| 10:40:16 | 22.5 | 39.6 | 1494 | 74% | 71 / 71 | 2.3 GHz | 1.25 GHz | 45 W |
+| 10:40:48 | 25.9 | 39.0 | 58 | 87% | 73 / 72 | 2.4 GHz | 1.43 GHz | 49 W |
+| 10:41:21 | 26.9 | 35.6 | 83 | 88% | 73 / 72 | 2.4 GHz | 1.45 GHz | 51 W |
+| 10:41:53 | 29.4 | 33.6 | 56 | 90% | 74 / 72 | 2.7 GHz | 1.46 GHz | 52 W |
+| 10:42:25 | 34.7 | 27.7 | 106 | 90% | 73 / 73 | 2.4 GHz | 1.45 GHz | 54 W |
+
+The performance core clock averages all 12 cores and counts a sleeping core as 0,
+so it can read low.
+
+- **Heat costs frames.** The Mac reached 100 °C within about two minutes. macOS then
+  cut its power from 77 W to 44 W, and the frame rate fell with it. The scene changed
+  too, so not all of the drop is heat.
+- **The GPU is the limit,** at 74 to 91% of its full capacity in the game. The VM's 8
+  CPUs were 41% busy on average and 66% at most, and it used 12.1 of its 31.3 GB of
+  memory. More of either would not help.
+- **New shaders held up drawing only briefly.** It waited 1 ms or more for a
+  pipeline 144 times, 100 ms or more 5 times, and at most 222 ms.
+- **One freeze has another cause.** The 1.5 second freeze came while Metal compiled
+  shaders, but no wait for a pipeline explains it.
+
+`pmset -g therm` reported no thermal or performance warning on this Mac at any
+time, including minutes after recordings that ran slow. Do not take its silence as
+proof that the Mac is cool; `macmon` shows the temperatures and clocks without root.
+
 ## What the numbers do not show
 
+- **Runs 1 to 8 have no temperatures,** so heat may have lowered some of their frame
+  rates.
 - **Runs 1 to 4 followed different routes,** and Metal's shader cache was warmer in
   each later run. Part of the drop in the longest freeze may come from the cache.
   Their frame rates do not compare the setups.
@@ -119,4 +167,6 @@ grep 'bind waited' ~/.vee/vms/mydesk/qemu.log
 ```
 
 The second command needs a bundle with `virglrenderer-pipeline-threads.patch`.
-[debugging.md](debugging.md) explains the trace report.
+[debugging.md](debugging.md) explains the trace report, and how to record a whole
+session with temperatures. For a fair comparison, start both runs with the Mac
+equally cool, on the same charger, with nothing else running.

@@ -366,6 +366,26 @@ of 6.3 seconds.
   Moving that work to another thread with
   `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0` gained nothing: 34.2 frames per
   second, against 35.4 without it.
+- **Heat.** The game takes an M4 Max laptop to 100 °C within about two minutes.
+  macOS then cuts its power, in one session from 77 W to 44 W, and the frame rate
+  falls too. `pmset -g therm` showed no warning. After that the GPU runs at about
+  90% of what it can do, while the VM's CPUs and memory have room to spare.
+
+### When Onimusha never finishes loading
+
+Sometimes a save never finishes loading. The loading screen keeps moving, but one
+game thread uses a whole core and calls only `getrusage` and `sched_yield`. It
+waited over 15 minutes once and did not recover. The shader compiler is idle
+meanwhile, no pipeline is waited for, and the VM has memory to spare.
+
+It happens with and without FEX's Vulkan thunk, and the cause is unknown. In one
+case the graphics settings had been saved about 15 seconds earlier. Nothing is left
+over once the game is closed, so close it and start it again. To tell this hang from
+a slow load, find the busy thread with `top -H` in the guest and count its calls:
+
+```sh
+sudo perf trace -s -t <thread id> -- sleep 3
+```
 
 ### Why Onimusha hangs the GPU
 

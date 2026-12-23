@@ -14,6 +14,8 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      packages.aarch64-darwin = import ./nix/packages.nix nixpkgs.legacyPackages.aarch64-darwin;
+
       devShells = forAllSystems (
         pkgs:
         let
