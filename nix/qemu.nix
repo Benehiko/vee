@@ -3,6 +3,8 @@
   qemu,
   fetchurl,
   apple-sdk_26,
+  curl,
+  libusb1,
   spice-protocol,
   angle,
   libepoxy,
@@ -14,6 +16,22 @@
   apple-sdk_15 = apple-sdk_26;
   libdrm = null;
   libgbm = null;
+  lzo = null;
+  snappy = null;
+  vde2 = null;
+
+  curl =
+    (curl.override {
+      brotliSupport = false;
+      gnutlsSupport = true;
+      gssSupport = false;
+      http3Support = false;
+      opensslSupport = false;
+      scpSupport = false;
+    }).overrideAttrs
+      (old: {
+        configureFlags = old.configureFlags ++ [ "--with-ca-bundle=/etc/ssl/cert.pem" ];
+      });
 
   hostCpuTargets = [ "aarch64-softmmu" ];
   openGLSupport = true;
@@ -53,12 +71,14 @@
 
     buildInputs = lib.filter (input: input != null) old.buildInputs ++ [
       angle
+      libusb1
       spice-protocol
     ];
 
     configureFlags = old.configureFlags ++ [
       "--enable-slirp"
       "--enable-curl"
+      "--enable-libusb"
       "--enable-spice-protocol"
       "--disable-pvg"
       "--disable-debug-info"

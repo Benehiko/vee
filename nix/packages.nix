@@ -7,6 +7,7 @@ let
   moltenvk = pkgs.callPackage ./moltenvk.nix { };
   virglrenderer = pkgs.callPackage ./virglrenderer.nix { inherit angle-source libepoxy; };
   qemu = pkgs.callPackage ./qemu.nix { inherit angle libepoxy virglrenderer; };
+  legal = pkgs.callPackage ./licenses.nix { inherit angle moltenvk qemu; };
 in
 {
   inherit
@@ -23,6 +24,8 @@ in
       qemu
       virglrenderer
       ;
+    inherit (legal) licenses;
   };
+  bundle-sources = legal.sources;
   play-log = pkgs.callPackage ./play-log.nix { };
 }

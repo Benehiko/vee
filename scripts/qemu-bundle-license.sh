@@ -97,9 +97,9 @@ binary. It is:
 
 ${PATCH_PARAGRAPH}
 
-Bundled non-QEMU libraries (virglrenderer, ANGLE, MoltenVK and the Homebrew
-libraries on macOS, or the MinGW runtime on Windows) are separately licensed
-under permissive or LGPL terms. On macOS their license texts are in
+Bundled non-QEMU libraries (virglrenderer, ANGLE, MoltenVK, glib and others on
+macOS, or the MinGW runtime on Windows) are separately licensed. On macOS their
+license texts are in
 share/licenses/<component>/, listed in share/licenses/THIRD-PARTY.md.
 
 The complete corresponding source is distributed from the same place as this
