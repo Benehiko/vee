@@ -29,6 +29,7 @@ let
       ../scripts/patches/spirv-cross-msl-workgroup-zero-init.patch
       ../scripts/patches/spirv-cross-msl-single-exit-loops.patch
       ../scripts/patches/spirv-cross-msl-draw-index.patch
+      ../scripts/patches/spirv-cross-msl-buffer-offset-wrap.patch
     ];
   };
 

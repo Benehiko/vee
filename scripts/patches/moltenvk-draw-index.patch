@@ -114,7 +114,7 @@ index d4138b1b..35db55aa 100644
  	// Fold in a format number so that caches written by another vee build are rejected.
  	// Bump it whenever a patch changes the serialized data.
 -	static constexpr uint32_t kVeePipelineCacheFormat = 1;	// 1: vee options serialized
-+	static constexpr uint32_t kVeePipelineCacheFormat = 2;	// 1: vee options serialized, 2: draw index buffer
++	static constexpr uint32_t kVeePipelineCacheFormat = 3;	// 1: vee options serialized, 2: draw index buffer, 3: wrapped buffer offsets
  	mvkRev ^= kVeePipelineCacheFormat;
  	*(uint32_t*)&_properties.pipelineCacheUUID[uuidComponentOffset] = NSSwapHostIntToBig(mvkRev);
  	uuidComponentOffset += sizeof(mvkRev);

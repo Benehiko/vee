@@ -1,0 +1,66 @@
+SPIRV-Cross (utmapp fork): wrap buffer offsets at 32 bits.
+
+Direct3D addresses raw buffers with a 32-bit byte offset, which wraps.
+dxil-spirv turns that offset into an element index, so an index past 2^30 of
+a uint buffer stands for a wrapped offset. Metal adds the index to a 64-bit
+pointer, and the shader read 4 GB past the right address: zero where nothing
+is mapped, other data where something is. Onimusha: Way of the Sword computes
+the group counts of its scenery and shadow dispatches that way.
+
+Mask a uint index into a runtime array of scalars or vectors so that the byte
+offset wraps, for storage buffers and for buffer device addresses. An index
+below 4 GB is unchanged.
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index 0986689..d55348c 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -10215,6 +10215,26 @@ void CompilerMSL::access_chain_internal_append_index(std::string &expr, uint32_t
+ 	bool index_is_literal = (flags & ACCESS_CHAIN_INDEX_IS_LITERAL_BIT) != 0;
+ 	bool register_expression_read = (flags & ACCESS_CHAIN_SKIP_REGISTER_EXPRESSION_READ_BIT) == 0;
+ 
++	uint32_t wrap_mask = 0;
++	if (!index_is_literal && (flags & ACCESS_CHAIN_PTR_CHAIN_BIT) == 0 && type && is_runtime_size_array(*type))
++	{
++		auto storage = expression_type(base).storage;
++		auto &element = get<SPIRType>(type->parent_type);
++		if ((storage == StorageClassPhysicalStorageBuffer || storage == StorageClassStorageBuffer) &&
++		    expression_type(index).basetype == SPIRType::UInt && !is_pointer(element) && !is_array(element) &&
++		    (is_scalar(element) || is_vector(element)) && element.vecsize != 3 && element.width >= 8)
++		{
++			uint32_t size = element.vecsize * element.width / 8;
++			if (size > 1)
++				wrap_mask = 0xffffffffu / size;
++		}
++	}
++	const auto wrap_index = [&]() {
++		if (!wrap_mask)
++			return to_unpacked_expression(index, register_expression_read);
++		return join("(", to_enclosed_unpacked_expression(index, register_expression_read), " & ", wrap_mask, "u)");
++	};
++
+ 	// Check if we need robust buffer access bounds checking
+ 	// Apply to arrays in buffers that we've tracked during preprocessing
+ 	if (msl_options.robust_buffer_access2 && type)
+@@ -10238,7 +10258,7 @@ void CompilerMSL::access_chain_internal_append_index(std::string &expr, uint32_t
+ 			if (is_runtime_array || (is_fixed_array && !index_is_literal))
+ 			{
+ 				string count_expr = get_robust_buffer_array_length(*type, var->self);
+-				string idx_expr = to_unpacked_expression(index, register_expression_read);
++				string idx_expr = wrap_index();
+ 
+ 				// Create clamped index: min(idx, max(count - 1, 0))
+ 				// For empty buffers (count=0), max ensures we get 0
+@@ -10265,6 +10285,12 @@ void CompilerMSL::access_chain_internal_append_index(std::string &expr, uint32_t
+ 		}
+ 	}
+ 
++	if (wrap_mask)
++	{
++		expr += join("[", wrap_index(), "]");
++		return;
++	}
++
+ 	// Fall back to base class implementation
+ 	CompilerGLSL::access_chain_internal_append_index(expr, base, type, flags, access_chain_is_arrayed, index);
+ }
