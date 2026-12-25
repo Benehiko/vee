@@ -27,6 +27,7 @@ stdenv.mkDerivation {
     ../scripts/patches/virglrenderer-keep-failed-pipelines.patch
     ../scripts/patches/virglrenderer-qos-boost.patch
     ../scripts/patches/virglrenderer-pipeline-threads.patch
+    ../scripts/patches/virglrenderer-ring-idle-recheck.patch
   ];
 
   strictDeps = true;

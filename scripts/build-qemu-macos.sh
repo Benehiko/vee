@@ -181,7 +181,8 @@ if [[ "$GL_ACCEL" == "1" && "${VEE_VIRGL_UTM:-1}" == "1" ]]; then
   for VIRGL_PATCH in "$SCRIPT_DIR/patches/virglrenderer-utm-resource-lookup-race.patch" \
                      "$SCRIPT_DIR/patches/virglrenderer-keep-failed-pipelines.patch" \
                      "$SCRIPT_DIR/patches/virglrenderer-qos-boost.patch" \
-                     "$SCRIPT_DIR/patches/virglrenderer-pipeline-threads.patch"; do
+                     "$SCRIPT_DIR/patches/virglrenderer-pipeline-threads.patch" \
+                     "$SCRIPT_DIR/patches/virglrenderer-ring-idle-recheck.patch"; do
     [[ -f "$VIRGL_PATCH" ]] || continue
     echo "==> Applying $(basename "$VIRGL_PATCH") to virglrenderer"
     patch -d "$VIRGL_SRC" -p1 --no-backup-if-mismatch < "$VIRGL_PATCH"
