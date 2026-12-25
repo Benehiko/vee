@@ -124,6 +124,7 @@ vee config mydesk --qemu-env-unset MVK_CONFIG_DEBUG
 | MoltenVK | `scripts/patches/moltenvk-retry-compute-without-optimizer.patch` | Builds a compute pipeline again with Metal's optimizer off when Metal fails to compile it. A light-culling shader in Control crashes Metal's compiler, and the game crashed when it first used the pipeline. The shader can run many times slower this way, so only pipelines that failed use it, and MoltenVK logs a warning for each. The rebuild converts the shader with `single_exit_loops`, because without the optimizer Metal can drop the end marker of the light lists that Control's Direct3D 11 light culler writes |
 | MoltenVK | `scripts/patches/moltenvk-pipeline-cache-format.patch` | Writes the shader options that vee and UTM add into the pipeline cache. Without them a cached shader never matched on Apple9 GPUs, so every run compiled each shader again and the cache grew by a copy. Folds a vee format number into `pipelineCacheUUID`, so MoltenVK ignores a cache that another vee build wrote |
 | MoltenVK | `scripts/patches/moltenvk-draw-index.patch` | Binds the draw index buffer for vertex shaders that read `gl_DrawID`: 0 for a direct draw, and each draw's index in the draw loop that emulates a multi-draw `vkCmdDrawIndirect` or `vkCmdDrawIndexedIndirect`, including the count variants |
+| MoltenVK | `scripts/patches/moltenvk-mipmapped-texture-atomics.patch` | Runs atomics on storage images that have mip levels. MoltenVK asked Metal for texture atomics only on images with one level, and on an M4 Max every atomic on an array image with mip levels was lost. The `qemu-11.1.4-vee7` bundle does not have this patch |
 
 The QEMU patch is a rebase of Lucas Amaral's series posted to qemu-devel in
 March 2026. Both forks are pinned to the commits UTM ships.
@@ -416,10 +417,16 @@ patch changes the Metal code of most shaders, so every game compiles its shaders
 again once.
 
 The patch does not cure the flashing shadows. While the camera moves, shadows
-vanish and the area is fully lit; they return when the camera stops. Frame
-generation, anti-aliasing, contact shadows and vkd3d-proton's `single_queue` make
-no difference. `ShadowCacheEnable=false` in the game's `config.ini` seemed to
-help a little. The cause is not known yet.
+vanish and the area is fully lit; they return when the camera stops. The cause is
+not known yet. These make no difference:
+
+- the game's frame generation, anti-aliasing and contact shadow settings
+- vkd3d-proton's `single_queue`
+- a test build of MoltenVK in which every Metal encoder waits for all earlier ones
+  and `indirect-count-before-render-pass` is off
+- `moltenvk-mipmapped-texture-atomics.patch`
+
+`ShadowCacheEnable=false` in the game's `config.ini` seemed to help a little.
 
 Any patch that changes the generated Metal code must also change MoltenVK's
 `pipelineCacheUUID`. MoltenVK derives it from its Git commit, which vee's patches

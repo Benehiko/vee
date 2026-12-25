@@ -85,6 +85,7 @@ stdenv.mkDerivation {
     ../scripts/patches/moltenvk-retry-compute-without-optimizer.patch
     ../scripts/patches/moltenvk-pipeline-cache-format.patch
     ../scripts/patches/moltenvk-draw-index.patch
+    ../scripts/patches/moltenvk-mipmapped-texture-atomics.patch
   ];
 
   postPatch = ''
