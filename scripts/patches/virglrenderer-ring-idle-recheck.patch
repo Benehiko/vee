@@ -1,0 +1,64 @@
+venus: let an idle ring find commands without a notify
+
+A ring thread sleeps after 1 ms without commands and wakes up on a notify.
+Mesa sends at most one notify per ms, so one that is due within a ms of the
+last can be skipped, and the next submission has to make up for it. A driver that
+then waits for space in the ring submits nothing more: it waits for the ring
+and the ring waits for a notify. Onimusha: Way of the Sword was found frozen like
+that, in vkUpdateDescriptorSets with every ring thread asleep.
+
+Look at the tail while asleep, after 2 ms at first and then less often, down
+to every 100 ms.
+
+diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
+index 7e4b1ab..181b582 100644
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -246,6 +246,24 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
+    return true;
+ }
+ 
++#define VKR_RING_IDLE_RECHECK_MIN_MS 2
++#define VKR_RING_IDLE_RECHECK_MAX_MS 100
++
++static int
++vkr_ring_idle_wait_locked(struct vkr_ring *ring, uint32_t timeout_ms)
++{
++   struct timespec deadline;
++   if (clock_gettime(CLOCK_REALTIME, &deadline))
++      return thrd_error;
++
++   deadline.tv_nsec += timeout_ms * 1000000l;
++   if (deadline.tv_nsec >= 1000000000l) {
++      deadline.tv_sec++;
++      deadline.tv_nsec -= 1000000000l;
++   }
++   return cnd_timedwait(&ring->cond, &ring->mutex, &deadline);
++}
++
+ static int
+ vkr_ring_thread(void *arg)
+ {
+@@ -281,11 +299,20 @@ vkr_ring_thread(void *arg)
+       if (wait) {
+          TRACE_SCOPE("ring idle");
+ 
++         uint32_t recheck_ms = VKR_RING_IDLE_RECHECK_MIN_MS;
++
+          mtx_lock(&ring->mutex);
+          while (ring->started && !ring->pending_notify) {
+-            ret = cnd_wait(&ring->cond, &ring->mutex);
++            ret = vkr_ring_idle_wait_locked(ring, recheck_ms);
++            if (ret == thrd_busy) {
++               ret = 0;
++               if (ring->buffer.cur != vkr_ring_load_tail(ring))
++                  break;
++               recheck_ms = MIN2(recheck_ms * 2, VKR_RING_IDLE_RECHECK_MAX_MS);
++               continue;
++            }
+             if (ret != thrd_success) {
+-               vkr_log("%s: ring idle cnd_wait has failed(%d)", __func__, ret);
++               vkr_log("%s: ring idle wait has failed(%d)", __func__, ret);
+                ret = -EINVAL;
+                goto out;
+             }
