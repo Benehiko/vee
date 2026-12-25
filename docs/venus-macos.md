@@ -111,6 +111,7 @@ vee config mydesk --qemu-env-unset MVK_CONFIG_DEBUG
 | SPIRV-Cross | `scripts/patches/spirv-cross-msl-workgroup-zero-init.patch` | Declares `gl_WorkGroupSize` when a compute shader zeroes a shared-memory array or struct, because the zeroing loop steps by it. DXVK zeroes shared memory in Direct3D 11 compute shaders, so Metal rejected them and Control in Direct3D 11 mode lost its device right after the main menu |
 | SPIRV-Cross | `scripts/patches/spirv-cross-msl-single-exit-loops.patch` | Adds the option `single_exit_loops`, which emits every loop as `for (;;)` and sends a break from the middle of a loop through a check at its top. Without its optimizer, Metal can lose the threads that take such a break: they skip the rest of the shader, and the GPU reports no error. MoltenVK sets the option only when it rebuilds a compute pipeline with the optimizer off |
 | SPIRV-Cross | `scripts/patches/spirv-cross-msl-draw-index.patch` | Translates the `DrawIndex` builtin (`gl_DrawID`), which SPIRV-Cross refused, into a read from a buffer that MoltenVK binds. MoltenVK reports `shaderDrawParameters`, so DXVK uses it: its HUD vertex shader reads `gl_DrawID`. Without the patch the pipeline failed to build, and Venus guests aborted when they bound it; Tomb Raider: Underworld died seconds after start with `DXVK_HUD` set |
+| SPIRV-Cross | `scripts/patches/spirv-cross-msl-buffer-offset-wrap.patch` | Wraps buffer offsets at 32 bits, as Direct3D does. dxil-spirv turns a wrapped byte offset into an element index past 2^30, which Metal added to a 64-bit pointer, so the shader read 4 GB past the right address. Onimusha: Way of the Sword works out the group counts of its scenery and shadow dispatches that way. The `qemu-11.1.4-vee7` bundle does not have this patch |
 | MoltenVK | `scripts/patches/moltenvk-utm-deferred-release.patch` | Keeps a destroyed buffer, image, view, sampler or heap alive, and in the residency set, until the command buffers created before its destruction complete; vkd3d-proton leaves such resources in descriptors, and Metal aborts GPU work that references a resource outside the residency set |
 | MoltenVK | `scripts/patches/moltenvk-int64-atomic-min-max.patch` | Reports `shaderBufferInt64Atomics` on Apple9 GPUs (and Apple8 GPUs with Mac2), which have 64-bit atomic min and max, so vkd3d-proton reports D3D12 `AtomicInt64OnDescriptorHeapResourceSupported`; recent Capcom RE Engine games refuse to start without it. A shader that uses any other 64-bit atomic fails to build its pipeline. `MVK_CONFIG_INT64_ATOMIC_MIN_MAX=0` turns the feature off |
 | MoltenVK | `scripts/patches/moltenvk-draw-indirect-count.patch` | Implements `vkCmdDrawIndirectCount` and `vkCmdDrawIndexedIndirectCount`, which MoltenVK left empty, and reports `drawIndirectCount`. A compute kernel zeroes the draws past the count before MoltenVK encodes the maximum number of indirect draws. Without it vkd3d-proton drops every D3D12 `ExecuteIndirect` that takes a count buffer, and GPU-driven games render wrong or hang the GPU |
@@ -403,10 +404,22 @@ things:
   cause of the hangs.
 
 `moltenvk-dispatch-indirect-limit.patch` drops the garbage dispatches, which
-guards the GPU but does not bring the missing objects back. Wrapping the index in
-SPIRV-Cross corrected all 256 wrong entries in a test that runs the game's own
-shader. That change is not in vee: it makes Metal compile the game's shaders
-again, and the one save load tried with it had not finished after 17 minutes.
+guards the GPU. `spirv-cross-msl-buffer-offset-wrap.patch` corrects the read
+itself: it wraps the index, so the shader reads the right address. A Vulkan test
+in the guest that reads 64 values through wrapped offsets got none right without
+the patch and all 64 with it, for buffer device addresses and for descriptors.
+
+An earlier version of this fix was left out because the one save load tried with
+it had not finished after 17 minutes. Saves also stop loading without it, as
+described above, and with this patch the save loaded in each of three starts. The
+patch changes the Metal code of most shaders, so every game compiles its shaders
+again once.
+
+The patch does not cure the flashing shadows. While the camera moves, shadows
+vanish and the area is fully lit; they return when the camera stops. Frame
+generation, anti-aliasing, contact shadows and vkd3d-proton's `single_queue` make
+no difference. `ShadowCacheEnable=false` in the game's `config.ini` seemed to
+help a little. The cause is not known yet.
 
 Any patch that changes the generated Metal code must also change MoltenVK's
 `pipelineCacheUUID`. MoltenVK derives it from its Git commit, which vee's patches
