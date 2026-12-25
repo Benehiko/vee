@@ -512,7 +512,8 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
                    "$SCRIPT_DIR/patches/moltenvk-dispatch-indirect-limit.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-retry-compute-without-optimizer.patch" \
                    "$SCRIPT_DIR/patches/moltenvk-pipeline-cache-format.patch" \
-                   "$SCRIPT_DIR/patches/moltenvk-draw-index.patch"; do
+                   "$SCRIPT_DIR/patches/moltenvk-draw-index.patch" \
+                   "$SCRIPT_DIR/patches/moltenvk-mipmapped-texture-atomics.patch"; do
     [[ -f "$MVK_PATCH" ]] || continue
     echo "==> Applying $(basename "$MVK_PATCH") to MoltenVK"
     patch -d "$MVK_SRC" -p1 --no-backup-if-mismatch < "$MVK_PATCH"
