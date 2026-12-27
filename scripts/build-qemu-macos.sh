@@ -543,7 +543,8 @@ if [[ "${VEE_MOLTENVK_UTM:-1}" == "1" ]]; then
            "$SCRIPT_DIR/patches/spirv-cross-msl-workgroup-zero-init.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-single-exit-loops.patch" \
            "$SCRIPT_DIR/patches/spirv-cross-msl-draw-index.patch" \
-           "$SCRIPT_DIR/patches/spirv-cross-msl-buffer-offset-wrap.patch"; do
+           "$SCRIPT_DIR/patches/spirv-cross-msl-buffer-offset-wrap.patch" \
+           "$SCRIPT_DIR/patches/spirv-cross-msl-coherent-access.patch"; do
     if [[ -f "$p" ]]; then SPVC_PATCH="${SPVC_PATCH:+$SPVC_PATCH }$p"; fi
   done
   SPVC_ROOT=""

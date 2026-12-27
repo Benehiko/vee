@@ -1,0 +1,75 @@
+SPIRV-Cross (utmapp fork): honour MakePointerVisible and MakePointerAvailable.
+
+Under the Vulkan memory model a shader marks single loads and stores as
+coherent, instead of decorating the buffer. dxil-spirv does that for
+globallycoherent buffers. SPIRV-Cross ignored the marks, so Metal could keep
+such a buffer in a cache that other threads do not see.
+
+Treat a storage buffer with a marked load or store as decorated Coherent, which
+SPIRV-Cross already emits as coherent device from MSL 3.2 on. Older versions
+use volatile.
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index d55348c..35c7aad 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -20612,6 +20612,14 @@ void CompilerMSL::add_spv_func_and_recompile(SPVFuncImpl spv_func)
+ 	}
+ }
+ 
++void CompilerMSL::OpCodePreprocessor::mark_coherent(uint32_t ptr)
++{
++	auto itr = pointer_roots.find(ptr);
++	auto *var = self.maybe_get<SPIRVariable>(itr != pointer_roots.end() ? itr->second : ptr);
++	if (var && var->storage == StorageClassStorageBuffer)
++		self.set_decoration(var->self, DecorationCoherent);
++}
++
+ bool CompilerMSL::OpCodePreprocessor::handle(Op opcode, const uint32_t *args, uint32_t length)
+ {
+ 	// Since MSL exists in a single execution scope, function prototype declarations are not
+@@ -20627,6 +20635,14 @@ bool CompilerMSL::OpCodePreprocessor::handle(Op opcode, const uint32_t *args, ui
+ 		suppress_missing_prototypes = true;
+ 	}
+ 
++	if (opcode == OpAccessChain || opcode == OpInBoundsAccessChain || opcode == OpPtrAccessChain ||
++	    opcode == OpCopyObject)
++	{
++		auto itr = pointer_roots.find(args[2]);
++		uint32_t root = itr != pointer_roots.end() ? itr->second : args[2];
++		pointer_roots[args[1]] = root;
++	}
++
+ 	switch (opcode)
+ 	{
+ 
+@@ -20653,7 +20669,14 @@ bool CompilerMSL::OpCodePreprocessor::handle(Op opcode, const uint32_t *args, ui
+ 		uses_image_write = true;
+ 		break;
+ 
++	case OpLoad:
++		if (length > 3 && (args[3] & MemoryAccessMakePointerVisibleMask) != 0)
++			mark_coherent(args[2]);
++		break;
++
+ 	case OpStore:
++		if (length > 2 && (args[2] & MemoryAccessMakePointerAvailableMask) != 0)
++			mark_coherent(args[0]);
+ 		check_resource_write(args[0]);
+ 		break;
+ 
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index dca3583..bb8d9d3 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -1542,8 +1542,10 @@ protected:
+ 		bool handle(Op opcode, const uint32_t *args, uint32_t length) override;
+ 		CompilerMSL::SPVFuncImpl get_spv_func_impl(Op opcode, const uint32_t *args, uint32_t length);
+ 		void check_resource_write(uint32_t var_id);
++		void mark_coherent(uint32_t ptr);
+ 
+ 		CompilerMSL &self;
++		std::unordered_map<uint32_t, uint32_t> pointer_roots; // Pointer ID to the variable it was derived from
+ 		std::unordered_map<uint32_t, uint32_t> image_pointers_emulated; // Emulate texture2D atomic operations
+ 		bool suppress_missing_prototypes = false;
+ 		bool uses_atomics = false;
