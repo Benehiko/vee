@@ -1,0 +1,21 @@
+MoltenVK (utmapp fork): support atomics on mipmapped storage images.
+
+Metal runs atomics on a texture only if its usage includes ShaderAtomic.
+MoltenVK asked for that usage only on images with one mip level, a limit of
+the texel buffer that emulates texture atomics on older systems. On an M4 Max,
+atomics on a mipmapped R32_UINT array image were lost: no pixel changed. Ask
+for the usage on mipmapped images too when Metal has native texture atomics.
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index 2c9424e..b1cffcc 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -1219,7 +1219,7 @@ MVKImage::MVKImage(MVKDevice* device, const VkImageCreateInfo* pCreateInfo) : MV
+     // If this is a storage image of format R32_UINT or R32_SINT, or MUTABLE_FORMAT is set
+     // and R32_UINT is in the set of possible view formats, then we must use a texel buffer,
+     // or image atomics won't work.
+-	_shouldSupportAtomics = mvkIsAnyFlagEnabled(getCombinedUsage(), VK_IMAGE_USAGE_STORAGE_BIT) && _mipLevels == 1 &&
++	_shouldSupportAtomics = mvkIsAnyFlagEnabled(getCombinedUsage(), VK_IMAGE_USAGE_STORAGE_BIT) && (_mipLevels == 1 || mtlFeats.nativeTextureAtomics) &&
+ 				((_vkFormat == VK_FORMAT_R32_UINT || _vkFormat == VK_FORMAT_R32_SINT) ||
+ 					(_hasMutableFormat && pixFmts->getViewClass(_vkFormat) == MVKMTLViewClass::Color32 && (getIsValidViewFormat(VK_FORMAT_R32_UINT) || getIsValidViewFormat(VK_FORMAT_R32_SINT))));
+ 
